@@ -1,9 +1,9 @@
 #include "core/export/AssemblyExporter.h"
-#include "core/domain/StableId.h"
 #include "core/drawing/DrawingExporter.h"
 #include "core/export/AtomicExportFile.h"
 #include "core/export/ShapeSelection.h"
 #include "core/export/StlExporter.h"
+#include "core/import/NodeIds.h"
 
 #include <BRep_Builder.hxx>
 #include <DESTEP_Parameters.hxx>
@@ -31,7 +31,9 @@
 #include <optional>
 #include <algorithm>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace loupe::exporting {
 namespace {
@@ -43,14 +45,27 @@ std::string labelEntry(const TDF_Label& label)
     return entry.ToCString();
 }
 
-// Copies a source document's tree into a new one, leaving out excluded occurrences. Ids
-// are recomputed exactly as StepImporter makes them -- the source hash, the label's
-// entry and the node kind -- so they match the snapshot the app selected from.
+// One node of the source tree, as one copy: a sub-assembly used twice is two of these, each
+// with its own ids, exactly as the snapshot the app selected from has them.
+struct PlannedNode final {
+    std::string id;
+    TDF_Label definition;
+    bool isAssembly{false};
+    std::vector<std::string> solidIds;     // a part that bundles several solids: one per solid
+    std::vector<PlannedNode> components;   // an assembly: one per component, in label order
+    // What this copy has different from the source inside it, empty when nothing. Copies of a
+    // definition that say the same here come out identical, so they can share one.
+    std::string changes;
+};
+
+// Copies a source document's tree into a new one, leaving out excluded occurrences. Ids are
+// made by StepImporter's own rule in its own order, before anything is copied, so they match
+// the snapshot whichever copies end up shared or left out.
 class TreeCopy final {
 public:
     TreeCopy(const import::ImportResult& imported, const AssemblyExportRequest& request,
              const occ::handle<TDocStd_Document>& target)
-        : hash_(imported.snapshot.sourceHash)
+        : ids_(imported.snapshot.sourceHash)
         , request_(request)
         , scale_(request.nativeToMillimeters)
         , sourceColors_(XCAFDoc_DocumentTool::ColorTool(imported.native->document->Main()))
@@ -62,17 +77,17 @@ public:
     // A free (top-level) shape of the source document.
     void copyRoot(const TDF_Label& root)
     {
-        if (XCAFDoc_ShapeTool::IsAssembly(root)) {
-            copyAssembly(root, gp_Trsf{}, moveOf(domain::stableId(hash_, labelEntry(root), "root")));
+        const auto planned = plan(root, root, std::nullopt);
+        if (planned.isAssembly) {
+            copyAssembly(planned, gp_Trsf{}, moveOf(planned.id));
             return;
         }
         // A single part file: its one body is the whole export.
-        const auto id = domain::stableId(hash_, labelEntry(root), "body");
-        if (excluded(id)) {
+        if (excluded(planned.id)) {
             ++removed_;
             return;
         }
-        copyPart(root, root, gp_Trsf{}, moveOf(id));
+        copyPart(planned, gp_Trsf{}, moveOf(planned.id));
     }
 
     [[nodiscard]] AssemblyExportResult result() const { return {parts_, removed_}; }
@@ -87,7 +102,44 @@ private:
         return found == request_.moved.end() ? gp_Trsf{} : found->second;
     }
 
-    [[nodiscard]] bool exploded() const { return !request_.moved.empty(); }
+    [[nodiscard]] bool isMoved(const std::string& id) const { return moveOf(id).Form() != gp_Identity; }
+
+    // Mirrors StepImporter's visit(): the same kinds, in the same order.
+    [[nodiscard]] PlannedNode plan(const TDF_Label& label, const TDF_Label& definition, const std::optional<std::string>& parentId)
+    {
+        PlannedNode node;
+        node.definition = definition;
+        node.isAssembly = XCAFDoc_ShapeTool::IsAssembly(definition);
+        const auto entry = labelEntry(label);
+        node.id = ids_.make(entry, node.isAssembly ? (parentId ? "subassembly" : "root")
+                                                   : (parentId ? "occurrence" : "body"), parentId);
+        // A part moved inside its assembly is particular to this copy: named by its id, no other
+        // copy matches it. Left-out parts are named by position, so equal ones do match.
+        if (node.isAssembly) {
+            NCollection_Sequence<TDF_Label> components;
+            XCAFDoc_ShapeTool::GetComponents(definition, components);
+            node.components.reserve(static_cast<std::size_t>(components.Length()));
+            for (int index = 1; index <= components.Length(); ++index) {
+                TDF_Label referred;
+                XCAFDoc_ShapeTool::GetReferredShape(components.Value(index), referred);
+                const auto& child = node.components.emplace_back(plan(components.Value(index), referred, node.id));
+                const auto position = std::to_string(index);
+                if (!child.isAssembly && excluded(child.id)) node.changes += "-" + position + ";";
+                if (isMoved(child.id)) node.changes += "@" + child.id + ";";
+                if (!child.changes.empty()) node.changes += position + "(" + child.changes + ")";
+            }
+            return node;
+        }
+        int solidCount = 0;
+        const auto shape = XCAFDoc_ShapeTool::GetShape(definition);
+        for (TopExp_Explorer explorer(shape, TopAbs_SOLID); explorer.More(); explorer.Next()) ++solidCount;
+        for (int index = 0; solidCount > 1 && index < solidCount; ++index) {
+            const auto& solidId = node.solidIds.emplace_back(ids_.make(entry, "body-solid:" + std::to_string(index), node.id));
+            if (excluded(solidId)) node.changes += "-s" + std::to_string(index) + ";";
+            if (isMoved(solidId)) node.changes += "@" + solidId + ";";
+        }
+        return node;
+    }
 
     // A move given in assembly coordinates, expressed in the frame `frame` places things in:
     // what a placement inside that frame has to gain for the part to land where it was moved.
@@ -121,43 +173,42 @@ private:
     // between occurrences whenever it is copied whole, so instancing survives. `world` is
     // where the occurrence sits in the assembly (millimetres); `wholeMove` moves a lone part
     // file's whole shape, which has no placement of its own to carry it.
-    std::optional<TDF_Label> copyPart(const TDF_Label& occurrence, const TDF_Label& definition,
-                                      const gp_Trsf& world = gp_Trsf{}, const gp_Trsf& wholeMove = gp_Trsf{})
+    std::optional<TDF_Label> copyPart(const PlannedNode& planned, const gp_Trsf& world, const gp_Trsf& wholeMove = gp_Trsf{})
     {
+        const auto& definition = planned.definition;
         const auto shape = XCAFDoc_ShapeTool::GetShape(definition);
-        const auto occurrenceEntry = labelEntry(occurrence);
         std::vector<TopoDS_Shape> keptSolids;
         std::vector<gp_Trsf> solidMoves;
-        int solidCount = 0;
+        const int solidCount = static_cast<int>(planned.solidIds.size());
         int removedSolids = 0;
         bool solidsMoved = false;
-        for (TopExp_Explorer explorer(shape, TopAbs_SOLID); explorer.More(); explorer.Next(), ++solidCount) {
-            const auto bodyId = domain::stableId(hash_, occurrenceEntry, "body-solid:" + std::to_string(solidCount));
+        TopExp_Explorer explorer(shape, TopAbs_SOLID);
+        for (const auto& bodyId : planned.solidIds) {
+            const auto solid = explorer.Current();
+            explorer.Next();
             if (excluded(bodyId)) {
                 ++removedSolids;
                 continue;
             }
-            keptSolids.push_back(explorer.Current());
+            keptSolids.push_back(solid);
             // One body of a multi-body part moved on its own: the move happens inside the
             // part, so this occurrence gets a definition of its own.
-            const auto move = moveOf(bodyId);
-            solidMoves.push_back(inFrame(move, world));
-            if (move.Form() != gp_Identity) solidsMoved = true;
+            solidMoves.push_back(inFrame(moveOf(bodyId), world));
+            solidsMoved = solidsMoved || isMoved(bodyId);
         }
-        if (solidCount <= 1) solidsMoved = false;
         const bool wholeMoved = wholeMove.Form() != gp_Identity;
         if (solidCount > 1 && removedSolids == solidCount) {
             removed_ += removedSolids;
             return std::nullopt;
         }
         const auto key = labelEntry(definition);
-        const bool shared = (solidCount <= 1 || removedSolids == 0) && !solidsMoved && !wholeMoved;
+        const bool shared = removedSolids == 0 && !solidsMoved && !wholeMoved;
         if (shared) {
             if (const auto known = parts_by_definition_.find(key); known != parts_by_definition_.end()) return known->second;
         }
 
         TopoDS_Shape kept = scaled(shape);
-        if (solidCount > 1 && (removedSolids > 0 || solidsMoved)) {
+        if (removedSolids > 0 || solidsMoved) {
             removed_ += removedSolids;
             TopoDS_Compound compound;
             BRep_Builder builder;
@@ -191,63 +242,70 @@ private:
     // An assembly definition with its kept components; nothing if none are kept. `world` is
     // where this assembly sits (millimetres); `rootMove` is the top assembly's own move,
     // which has no placement of its own to carry it, so its components take it.
-    std::optional<TDF_Label> copyAssembly(const TDF_Label& definition, const gp_Trsf& world, const gp_Trsf& rootMove)
+    std::optional<TDF_Label> copyAssembly(const PlannedNode& planned, const gp_Trsf& world, const gp_Trsf& rootMove)
     {
-        // Exploded, two occurrences of one sub-assembly can be taken apart differently, so
-        // each gets its own copy; the parts in it are still shared where they can be.
-        const auto key = labelEntry(definition);
-        if (!exploded()) {
-            if (const auto known = assemblies_.find(key); known != assemblies_.end()) return known->second;
+        // Two copies of one sub-assembly can be taken apart differently. Those that come out
+        // the same share one, so instancing survives; the others get their own.
+        const auto key = labelEntry(planned.definition) + "|" + planned.changes;
+        if (const auto known = assemblies_.find(key); known != assemblies_.end()) {
+            parts_ += known->second.parts;
+            removed_ += known->second.removed;
+            return known->second.label;
         }
+        const int partsBefore = parts_;
+        const int removedBefore = removed_;
 
         NCollection_Sequence<TDF_Label> components;
-        XCAFDoc_ShapeTool::GetComponents(definition, components);
+        XCAFDoc_ShapeTool::GetComponents(planned.definition, components);
         struct Kept final { TDF_Label component; TDF_Label child; gp_Trsf placement; };
         std::vector<Kept> kept;
         for (int index = 1; index <= components.Length(); ++index) {
             const auto component = components.Value(index);
-            TDF_Label referred;
-            XCAFDoc_ShapeTool::GetReferredShape(component, referred);
-            const bool isAssembly = XCAFDoc_ShapeTool::IsAssembly(referred);
-            const auto id = domain::stableId(hash_, labelEntry(component), isAssembly ? "subassembly" : "occurrence");
+            const auto& node = planned.components[static_cast<std::size_t>(index - 1)];
             const auto placement = scaled(XCAFDoc_ShapeTool::GetLocation(component).Transformation());
             const auto placed = world.Multiplied(placement);
             // The component lands where it was moved: its move, given in assembly space,
             // brought into this assembly's frame, and the top assembly's own move on top.
-            const auto movedPlacement = rootMove.Multiplied(inFrame(moveOf(id), world)).Multiplied(placement);
+            const auto movedPlacement = rootMove.Multiplied(inFrame(moveOf(node.id), world)).Multiplied(placement);
             std::optional<TDF_Label> child;
-            if (isAssembly) {
-                child = copyAssembly(referred, placed, gp_Trsf{});
-            } else if (excluded(id)) {
+            if (node.isAssembly) {
+                child = copyAssembly(node, placed, gp_Trsf{});
+            } else if (excluded(node.id)) {
                 ++removed_;
             } else {
-                child = copyPart(component, referred, placed);
+                child = copyPart(node, placed);
                 if (child) ++parts_;
             }
             if (child) kept.push_back({component, *child, movedPlacement});
         }
-        if (kept.empty()) {
-            assemblies_.emplace(key, std::nullopt);
-            return std::nullopt;
+        std::optional<TDF_Label> assembly;
+        if (!kept.empty()) {
+            assembly = shapes_->NewShape();
+            copyAttributes(planned.definition, *assembly);
+            for (const auto& [component, child, placement] : kept) {
+                const auto added = shapes_->AddComponent(*assembly, child, TopLoc_Location(placement));
+                if (!added.IsNull()) copyAttributes(component, added);
+            }
         }
-        const auto assembly = shapes_->NewShape();
-        copyAttributes(definition, assembly);
-        for (const auto& [component, child, placement] : kept) {
-            const auto added = shapes_->AddComponent(assembly, child, TopLoc_Location(placement));
-            if (!added.IsNull()) copyAttributes(component, added);
-        }
-        assemblies_.emplace(key, assembly);
+        assemblies_.emplace(key, CopiedAssembly{assembly, parts_ - partsBefore, removed_ - removedBefore});
         return assembly;
     }
 
-    std::string hash_;
+    // An assembly already copied; no label when nothing in it was kept.
+    struct CopiedAssembly final {
+        std::optional<TDF_Label> label;
+        int parts{};
+        int removed{};
+    };
+
+    import::NodeIds ids_;
     const AssemblyExportRequest& request_;
     double scale_;
     occ::handle<XCAFDoc_ColorTool> sourceColors_;
     occ::handle<XCAFDoc_ShapeTool> shapes_;
     occ::handle<XCAFDoc_ColorTool> colors_;
     std::unordered_map<std::string, TDF_Label> parts_by_definition_;
-    std::unordered_map<std::string, std::optional<TDF_Label>> assemblies_;
+    std::unordered_map<std::string, CopiedAssembly> assemblies_;
     int parts_{};
     int removed_{};
 };
