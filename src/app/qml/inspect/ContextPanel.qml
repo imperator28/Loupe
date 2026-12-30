@@ -176,6 +176,31 @@ ElevatedPanel {
                 onClicked: controller.clearActiveAppearanceColor(assignmentScope.currentValue)
             }
         }
+        // Undoes the last material or colour change, on every part it was made to.
+        RowLayout {
+            objectName: "appearanceUndoRow"
+            visible: controller && (controller.canUndoAppearance === true || controller.canRedoAppearance === true)
+            Layout.fillWidth: true
+            ThemedButton {
+                objectName: "undoAppearanceButton"
+                Layout.fillWidth: true
+                theme: root.theme
+                text: qsTr("Undo")
+                Accessible.name: qsTr("Undo material or colour change")
+                enabled: controller && controller.canUndoAppearance === true
+                onClicked: controller.undoAppearance()
+                ThemedToolTip { theme: root.theme; text: qsTr("Undo the last material or colour change"); visible: parent.hovered }
+            }
+            ThemedButton {
+                objectName: "redoAppearanceButton"
+                Layout.fillWidth: true
+                theme: root.theme
+                text: qsTr("Redo")
+                Accessible.name: qsTr("Redo material or colour change")
+                enabled: controller && controller.canRedoAppearance === true
+                onClicked: controller.redoAppearance()
+            }
+        }
 
         // How see-through the selection is. Make transparent starts it at the default;
         // all the way right makes it opaque again.

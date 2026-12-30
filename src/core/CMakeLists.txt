@@ -12,10 +12,12 @@ add_library(loupe-core STATIC
     drawing/SvgWriter.cpp
     export/ExportPlan.cpp
     export/OutputNaming.cpp
+    export/ShapeColors.cpp
     export/ShapeSelection.cpp
     export/AssemblyExporter.cpp
     export/StepExporter.cpp
     export/StlExporter.cpp
+    import/SameParts.cpp
     import/StepImporter.cpp
     inspection/GeometryAnalysis.cpp
     inspection/TopologyAnalysis.cpp

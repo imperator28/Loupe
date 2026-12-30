@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QRegularExpression>
 
 #include <cmath>
 #include <limits>
@@ -128,6 +129,8 @@ QByteArray encode(const Command& command)
                     {QStringLiteral("translation"), QJsonArray{placement.translation[0], placement.translation[1],
                                                                placement.translation[2]}}});
             }
+            QJsonObject colors;
+            for (const auto& [nodeId, color] : value.colors) colors.insert(nodeId, color);
             const auto vector = [](const std::array<double, 3>& values) { return QJsonArray{values[0], values[1], values[2]}; };
             return serialize({{QStringLiteral("type"), QStringLiteral("exportAssembly")},
                               {QStringLiteral("requestId"), static_cast<qint64>(value.requestId)},
@@ -136,6 +139,7 @@ QByteArray encode(const Command& command)
                               {QStringLiteral("outputUnit"), value.outputUnit},
                               {QStringLiteral("format"), value.format},
                               {QStringLiteral("placements"), placements},
+                              {QStringLiteral("colors"), colors},
                               {QStringLiteral("viewDirection"), vector(value.viewDirection)},
                               {QStringLiteral("upDirection"), vector(value.upDirection)}});
         } else {
@@ -211,7 +215,11 @@ Command decodeCommand(const QByteArray& bytes)
         }
         const auto outputUnit = stringField(object, QStringLiteral("outputUnit"));
         if (outputUnit != QStringLiteral("mm") && outputUnit != QStringLiteral("in")) fail("Protocol assembly export unit invalid");
-        ExportAssembly command{requestId(object), destination, excludedNodeIds, outputUnit};
+        ExportAssembly command;
+        command.requestId = requestId(object);
+        command.destination = destination;
+        command.excludedNodeIds = excludedNodeIds;
+        command.outputUnit = outputUnit;
         // The exploded-view fields are optional: an older app sends none of them.
         if (object.contains(QStringLiteral("format"))) {
             command.format = stringField(object, QStringLiteral("format"));
@@ -241,6 +249,17 @@ Command decodeCommand(const QByteArray& bytes)
                     fail("Protocol assembly export placement invalid");
                 command.placements.append({nodeId, {rotation[0], rotation[1], rotation[2], rotation[3]},
                                            {translation[0], translation[1], translation[2]}});
+            }
+        }
+        if (object.contains(QStringLiteral("colors"))) {
+            const auto colors = object.value(QStringLiteral("colors"));
+            if (!colors.isObject()) fail("Protocol assembly export colors invalid");
+            static const QRegularExpression hexColor(QStringLiteral("\\A#[0-9A-Fa-f]{6}\\z"));
+            const auto entries = colors.toObject();
+            for (auto entry = entries.begin(); entry != entries.end(); ++entry) {
+                if (entry.key().isEmpty() || !entry.value().isString() || !hexColor.match(entry.value().toString()).hasMatch())
+                    fail("Protocol assembly export colors invalid");
+                command.colors.append({entry.key(), entry.value().toString()});
             }
         }
         for (const auto& [key, target] : {std::pair{QStringLiteral("viewDirection"), &command.viewDirection},

@@ -1,5 +1,6 @@
 #include "core/import/StepImporter.h"
 #include "core/import/NodeIds.h"
+#include "core/import/SameParts.h"
 #include "core/import/StepImporterTestSupport.h"
 
 #include "core/domain/StableId.h"
@@ -240,6 +241,24 @@ void visit(const TDF_Label& label, const std::optional<std::string>& parentId, c
     }
 }
 
+// Notes on every node which part it is a copy of, where a part is defined more than once.
+void markSameParts(ImportResult& result)
+{
+    std::vector<PartDefinition> definitions;
+    for (const auto& node : result.snapshot.nodes) {
+        if (node.kind != NodeKind::Definition) continue;
+        TDF_Label label;
+        TDF_Tool::Label(result.native->document->GetData(), node.hierarchyPath.c_str(), label);
+        if (!label.IsNull()) definitions.push_back({node.id, node.name, label});
+    }
+    const auto parts = samePartIds(definitions);
+    if (parts.empty()) return;
+    for (auto& node : result.snapshot.nodes) {
+        const auto found = parts.find(node.kind == NodeKind::Definition ? node.id : node.definitionId.value_or(std::string{}));
+        if (found != parts.end()) node.partId = found->second;
+    }
+}
+
 // Forwards OCCT's progress to a callback, at most once per half percent.
 class CallbackProgress final : public Message_ProgressIndicator {
 public:
@@ -312,6 +331,7 @@ ImportResult StepImporter::read(const std::filesystem::path& file, const Transfe
         hasAssembly = hasAssembly || XCAFDoc_ShapeTool::IsAssembly(freeShapes.Value(i));
         visit(freeShapes.Value(i), std::nullopt, result.snapshot.sourceHash, shapes, result, definitions, identity, ids);
     }
+    markSameParts(result);
     Bnd_Box bounds;
     const auto mutableNative = std::const_pointer_cast<NativeDocument>(result.native);
     for (std::size_t index = 0; index < mutableNative->shapes.size() && index < mutableNative->shapePlacements.size(); ++index) {

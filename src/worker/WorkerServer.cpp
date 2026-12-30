@@ -165,6 +165,9 @@ std::optional<loupe::units::UnitOverride> toUnitOverride(const QString& unit, co
 struct DecodedExportPlan final {
     loupe::exporting::PlanRequest request;
     std::vector<std::string> reviewedNodeOrder;
+    // The user's colours. Beside the reviewed plan, not part of its fingerprint: they change
+    // nothing about which files are written or where.
+    loupe::exporting::ColorOverrides colors;
 };
 
 DecodedExportPlan decodeExportPlan(const QByteArray& bytes)
@@ -209,6 +212,9 @@ DecodedExportPlan decodeExportPlan(const QByteArray& bytes)
         request.outputLeafNames.emplace(nodeId, leafName);
         decoded.reviewedNodeOrder.push_back(nodeId);
     }
+    const auto colors = object.value(QStringLiteral("colors")).toObject();
+    for (auto entry = colors.begin(); entry != colors.end(); ++entry)
+        decoded.colors.emplace(entry.key().toStdString(), entry.value().toString().toStdString());
     return decoded;
 }
 
@@ -216,13 +222,16 @@ QByteArray encodeSnapshot(const loupe::import::ImportResult& imported, const lou
 {
     QJsonArray nodes;
     for (const auto& node : imported.snapshot.nodes) {
-        nodes.append(QJsonObject{
+        QJsonObject object{
             {QStringLiteral("id"), QString::fromStdString(node.id)},
             {QStringLiteral("name"), QString::fromStdString(node.name)},
             {QStringLiteral("kind"), static_cast<int>(node.kind)},
             {QStringLiteral("parentId"), node.parentId ? QString::fromStdString(*node.parentId) : QString{}},
             {QStringLiteral("definitionId"), node.definitionId ? QString::fromStdString(*node.definitionId) : QString{}},
-        });
+        };
+        // Only where a part is defined more than once in the file; else the definition says it.
+        if (node.partId) object.insert(QStringLiteral("partId"), QString::fromStdString(*node.partId));
+        nodes.append(object);
     }
     QJsonArray geometry;
     for (std::size_t index = 0; index < imported.native->shapes.size() && index < imported.native->shapeNodeIds.size(); ++index) {
@@ -300,15 +309,22 @@ QString faceColorFor(const occ::handle<XCAFDoc_ColorTool>& colors, const TopoDS_
     return value;
 }
 
-// A body's colour where its face has none: the occurrence's, else its definition's. No colour,
+// A body's colour where its face has none: the occurrence's, else its own when it is one of
+// several solids in a part, else its definition's. No colour,
 // rather than a stand-in one. A placeholder was indistinguishable from a part genuinely coloured
 // that way, so the app could neither show its own neutral fallback (which the inspector swatch
 // did, so the two disagreed) nor tell which parts to auto-colour.
-QString bodyColorFor(const occ::handle<XCAFDoc_ColorTool>& colors, const TDF_Label& occurrence, const TDF_Label& definition)
+QString bodyColorFor(const occ::handle<XCAFDoc_ColorTool>& colors, const TopoDS_Shape& shape,
+                     const TDF_Label& occurrence, const TDF_Label& definition)
 {
     Quantity_ColorRGBA color;
+    const auto hasOwnColor = [&] {
+        return !shape.IsSame(XCAFDoc_ShapeTool::GetShape(definition))
+            && (colors->GetColor(shape, XCAFDoc_ColorSurf, color) || colors->GetColor(shape, XCAFDoc_ColorGen, color));
+    };
     if (colors && (XCAFDoc_ColorTool::GetColor(occurrence, XCAFDoc_ColorSurf, color)
                    || XCAFDoc_ColorTool::GetColor(occurrence, XCAFDoc_ColorGen, color)
+                   || hasOwnColor()
                    || XCAFDoc_ColorTool::GetColor(definition, XCAFDoc_ColorSurf, color)
                    || XCAFDoc_ColorTool::GetColor(definition, XCAFDoc_ColorGen, color))) {
         return colorString(color);
@@ -439,7 +455,7 @@ QVector<MeshSegment> encodeMesh(const TopoDS_Shape& shape, const gp_Trsf& placem
         if (triangulation.IsNull()) continue;
         auto color = faceColorFor(colors, face, faceColors);
         if (color.isEmpty()) {
-            if (!bodyColor) bodyColor = bodyColorFor(colors, occurrence, definition);
+            if (!bodyColor) bodyColor = bodyColorFor(colors, shape, occurrence, definition);
             color = *bodyColor;
         }
         const auto segmentIndex = segmentIndexes.value(color, -1);
@@ -955,7 +971,7 @@ void WorkerServer::open(const std::uint64_t requestId, const QString& path, cons
                             // Every copy of a part draws one shared mesh, sent once per pass in the
                             // part's own coordinates, and is sent only where it goes. Copies whose
                             // body colour differs share no mesh: faces without their own colour take it.
-                            const auto bodyColor = bodyColorFor(colors, sessionImport.native->labels[index],
+                            const auto bodyColor = bodyColorFor(colors, shape, sessionImport.native->labels[index],
                                                                 sessionImport.native->definitionLabels[index]);
                             auto& keysByColor = sharedMeshKeys[shape];
                             auto meshKey = keysByColor.value(bodyColor);
@@ -1095,8 +1111,10 @@ void WorkerServer::executeExportPlan(const std::uint64_t requestId, const QByteA
 
     std::optional<loupe::exporting::ExportPlan> reviewedPlan;
     std::vector<std::string> reviewedNodeOrder;
+    loupe::exporting::ColorOverrides colors;
     try {
         auto decoded = decodeExportPlan(planJson);
+        colors = std::move(decoded.colors);
         reviewedNodeOrder = std::move(decoded.reviewedNodeOrder);
         reviewedPlan.emplace(loupe::exporting::buildPlan(decoded.request));
         if (QString::fromStdString(reviewedPlan->fingerprint()) != fingerprint) {
@@ -1140,7 +1158,8 @@ void WorkerServer::executeExportPlan(const std::uint64_t requestId, const QByteA
     };
 
     auto* thread = QThread::create([requestId, plan = std::move(*reviewedPlan),
-                                    reviewedRowIndexes = std::move(reviewedRowIndexes), document, job, post, finish] {
+                                    reviewedRowIndexes = std::move(reviewedRowIndexes), colors = std::move(colors),
+                                    document, job, post, finish] {
         int succeeded{};
         int failed{};
         const auto& outputs = plan.outputs();
@@ -1164,7 +1183,7 @@ void WorkerServer::executeExportPlan(const std::uint64_t requestId, const QByteA
                   {QStringLiteral("fraction"), fraction}});
             try {
                 if (output.format() == loupe::exporting::Format::Step) {
-                    static_cast<void>(loupe::exporting::StepExporter{}.write(document->imported, output));
+                    static_cast<void>(loupe::exporting::StepExporter{}.write(document->imported, output, colors));
                 } else {
                     static_cast<void>(loupe::exporting::StlExporter{}.write(document->imported, output));
                 }
@@ -1552,6 +1571,7 @@ void WorkerServer::exportAssembly(const protocol::ExportAssembly& command)
         move.SetTranslationPart(gp_Vec(placement.translation[0], placement.translation[1], placement.translation[2]));
         request.moved.emplace(placement.nodeId.toStdString(), move);
     }
+    for (const auto& [nodeId, color] : command.colors) request.colors.emplace(nodeId.toStdString(), color.toStdString());
     const gp_Vec view(command.viewDirection[0], command.viewDirection[1], command.viewDirection[2]);
     const gp_Vec up(command.upDirection[0], command.upDirection[1], command.upDirection[2]);
     if (view.Magnitude() > 1e-9 && up.Magnitude() > 1e-9 && !view.IsParallel(up, 1e-6)) {

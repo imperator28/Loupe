@@ -200,7 +200,12 @@ void ProtocolTest::malformedDrawingMessagesAreRefused()
 
 void ProtocolTest::explodedAssemblyExportRoundTrips()
 {
-    loupe::protocol::ExportAssembly command{9, QStringLiteral("/out/exploded.stl"), {QStringLiteral("hidden")}, QStringLiteral("mm")};
+    loupe::protocol::ExportAssembly command;
+    command.requestId = 9;
+    command.destination = QStringLiteral("/out/exploded.stl");
+    command.excludedNodeIds = {QStringLiteral("hidden")};
+    command.outputUnit = QStringLiteral("mm");
+    command.colors.append({QStringLiteral("cover"), QStringLiteral("#12AB34")});
     command.format = QStringLiteral("stl");
     command.placements.append({QStringLiteral("cover"), {0.0, 0.0, 0.7071067811865476, 0.7071067811865476}, {0.0, 0.0, 50.0}});
     command.viewDirection = {0.0, -1.0, 0.0};
@@ -215,6 +220,9 @@ void ProtocolTest::explodedAssemblyExportRoundTrips()
     QCOMPARE(decoded.placements.front().translation[2], 50.0);
     QCOMPARE(decoded.viewDirection[1], -1.0);
     QCOMPARE(decoded.upDirection[2], 1.0);
+    QCOMPARE(decoded.colors.size(), 1);
+    QCOMPARE(decoded.colors.front().nodeId, QStringLiteral("cover"));
+    QCOMPARE(decoded.colors.front().color, QStringLiteral("#12AB34"));
 
     // An older app sends none of the exploded-view fields: a plain STEP export.
     const auto plain = std::get<loupe::protocol::ExportAssembly>(loupe::protocol::decodeCommand(QByteArrayLiteral(
@@ -222,6 +230,7 @@ void ProtocolTest::explodedAssemblyExportRoundTrips()
         "\"destination\":\"/out/a.step\",\"excludedNodeIds\":[],\"outputUnit\":\"mm\"}\n")));
     QCOMPARE(plain.format, QStringLiteral("step"));
     QVERIFY(plain.placements.isEmpty());
+    QVERIFY(plain.colors.isEmpty());
 
     // Anything else is refused.
     const auto refuses = [](const QByteArray& extra) {
@@ -235,6 +244,8 @@ void ProtocolTest::explodedAssemblyExportRoundTrips()
         }
         return false;
     };
+    QVERIFY(refuses(QByteArrayLiteral("\"colors\":{\"a\":\"red\"}")));
+    QVERIFY(refuses(QByteArrayLiteral("\"colors\":[\"#112233\"]")));
     QVERIFY(refuses(QByteArrayLiteral("\"format\":\"obj\"")));
     QVERIFY(refuses(QByteArrayLiteral("\"placements\":[{\"nodeId\":\"a\",\"rotation\":[0,0,0,0],\"translation\":[0,0,0]}]")));
     QVERIFY(refuses(QByteArrayLiteral("\"placements\":[{\"nodeId\":\"a\",\"rotation\":[0,0,0,1],\"translation\":[0,0]}]")));

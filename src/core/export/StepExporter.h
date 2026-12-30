@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/export/ExportPlan.h"
+#include "core/export/ShapeColors.h"
 #include "core/import/StepImporter.h"
 
 #include <cstddef>
@@ -16,7 +17,9 @@ struct ExportResult {
 
 class StepExporter {
 public:
-    [[nodiscard]] ExportResult write(const import::ImportResult& imported, const OutputRow& output) const;
+    // Writes the part in the file's own colours, except where `colors` has the user's.
+    [[nodiscard]] ExportResult write(const import::ImportResult& imported, const OutputRow& output,
+                                     const ColorOverrides& colors = {}) const;
 };
 
 } // namespace loupe::exporting

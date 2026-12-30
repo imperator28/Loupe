@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/export/ShapeColors.h"
 #include "core/import/StepImporter.h"
 #include "core/units/UnitPolicy.h"
 
@@ -36,6 +37,9 @@ struct AssemblyExportRequest {
     // The exploded view (#17): a node's own rigid move, in assembly millimetres, applied
     // inside its parent's. A node that is not listed stays where the file has it.
     std::unordered_map<std::string, gp_Trsf> moved;
+    // The colours set in Loupe, for a STEP file: they replace the file's own on those parts and
+    // solids, and everything else keeps what the file gave it.
+    ColorOverrides colors;
     // For the drawings: the direction the view is seen from, and the drawing's up.
     gp_Dir viewDirection{0.0, 0.0, 1.0};
     gp_Dir upDirection{0.0, 1.0, 0.0};

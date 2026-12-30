@@ -66,13 +66,6 @@ std::uint64_t WorkerClient::requestDrawingPreview(const QByteArray& requestJson,
     return requestId;
 }
 
-std::uint64_t WorkerClient::exportAssembly(const QString& destination, const QStringList& excludedNodeIds, const QString& outputUnit)
-{
-    const auto requestId = nextRequestId_++;
-    writeCommand(protocol::encode(protocol::Command{protocol::ExportAssembly{requestId, destination, excludedNodeIds, outputUnit}}));
-    return requestId;
-}
-
 std::uint64_t WorkerClient::exportAssembly(protocol::ExportAssembly request)
 {
     request.requestId = nextRequestId_++;

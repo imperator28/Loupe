@@ -64,6 +64,7 @@ bool PickerComponents::replaceSnapshot(const QString& snapshotJson)
         component.name = node.value(QStringLiteral("name")).toString().trimmed();
         component.kind = node.value(QStringLiteral("kind")).toInt();
         component.definitionId = node.value(QStringLiteral("definitionId")).toString();
+        component.partId = node.value(QStringLiteral("partId")).toString(component.definitionId);
         component.exportable = component.kind != static_cast<int>(loupe::domain::NodeKind::Root);
         if (component.name.isEmpty()) {
             component.name = QCoreApplication::translate("PickerComponents", "Unnamed component");
@@ -135,8 +136,8 @@ QString PickerComponents::identityKeyFor(const int index, QSet<int>& resolving) 
     // snapshot: it is treated as unique rather than recursed into.
     if (resolving.contains(index)) return QStringLiteral("node:") + component.id;
     QString key;
-    if (!component.definitionId.isEmpty()) {
-        key = QStringLiteral("part:") + component.definitionId;
+    if (!component.partId.isEmpty()) {
+        key = QStringLiteral("part:") + component.partId;
     } else if (const auto children = childrenById_.constFind(component.id); children != childrenById_.cend()) {
         resolving.insert(index);
         QStringList childKeys;

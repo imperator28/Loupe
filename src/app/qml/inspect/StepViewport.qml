@@ -3695,6 +3695,19 @@ Item {
                  && !root.isTextEditFocused()
         onActivated: root.explode.redo()
     }
+    // Outside the exploded view, whose moves they undo, the same keys undo a material or colour.
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        enabled: root.visible && !root.presentationOnly && !root.explodeToolActive && root.controller !== null
+                 && root.controller.canUndoAppearance === true && !root.isTextEditFocused()
+        onActivated: root.controller.undoAppearance()
+    }
+    Shortcut {
+        sequences: [StandardKey.Redo]
+        enabled: root.visible && !root.presentationOnly && !root.explodeToolActive && root.controller !== null
+                 && root.controller.canRedoAppearance === true && !root.isTextEditFocused()
+        onActivated: root.controller.redoAppearance()
+    }
     // Esc clears the measurement first; pressed again it does what it otherwise does.
     readonly property bool measurementHasPicks: root.measurementActive && root.controller !== null
                                                && root.controller.measurement.pickedEntities.length > 0

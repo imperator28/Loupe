@@ -197,6 +197,7 @@ Dialog {
                     GuideRow { input: ["k:Mod", "+", "k:A"]; action: qsTr("Select every part shown (in Export: every part in the list)") }
                     GuideRow { input: ["k:Mod", "+", "k:8"]; action: qsTr("Look straight at the face under the cursor (again: its other side)") }
                     GuideRow { input: ["k:Mod", "+", "k:Shift", "+", "k:H"]; action: qsTr("Show all") }
+                    GuideRow { input: ["k:Mod", "+", "k:Z", "/", "k:Mod", "+", "k:Shift", "+", "k:Z"]; action: qsTr("Undo / redo a material or colour change") }
                     GuideRow { input: ["k:M", "/", "k:S", "/", "k:E", "/", "k:V"]; action: qsTr("Measure / Section / Exploded view / Saved views") }
                     GuideRow { input: ["k:Esc"]; action: qsTr("Cancel a drag, restore visibility, or close a tool") }
                 }

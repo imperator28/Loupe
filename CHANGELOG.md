@@ -6,7 +6,16 @@
   changes the other copies (#50).
 - **Material and colour apply to everything selected**, not only the part clicked last. The
   panel names the selection and shows Mixed where parts differ, and the right-click menus have
-  Set colour… and Set material… (#48).
+  Set colour… and Set material…. A change is one undo step across the whole selection
+  (Ctrl/⌘+Z, or Undo in the panel) (#48).
+- **STEP exports carry colours**: the ones you set in Loupe, by colour or material, and the
+  file's own everywhere else, faces included, for a whole assembly as for single parts. Automatic
+  part colours stay on screen. When checked copies of one part share a file, it has the first
+  one's colour (#53).
+- **Copies of one part are recognised** when the file defines the part again in each
+  sub-assembly: they export as one file and All instances reaches all of them. Same-named parts
+  of another shape, mirrored ones included, stay apart (#51).
+- **Bodies of a multi-body part** show the colour the file gives each of them.
 - **Typed turns use the picked pivot**, and Turn by turns the whole selection by an exact angle
   about the handle's axes (#49).
 - **Section**: the handle centres on the parts still shown (#56), a picked face no longer stays

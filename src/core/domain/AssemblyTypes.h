@@ -60,6 +60,11 @@ struct AssemblyNode {
     // shape at hierarchyPath. Absent for every other node, including a Body whose
     // own shape is a single solid.
     std::optional<int> subSolidIndex;
+    // Which part this is a copy of, where that is more than `definitionId` says: a file can
+    // define one part several times over, and all of those have the first one's id here.
+    // Absent when the definition stands alone. `definitionId` stays the file's own, for
+    // instancing and for what is saved by it.
+    std::optional<std::string> partId;
 };
 
 struct AssemblySnapshot {

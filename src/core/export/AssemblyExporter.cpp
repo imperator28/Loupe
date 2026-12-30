@@ -5,9 +5,9 @@
 #include "core/export/StlExporter.h"
 #include "core/import/NodeIds.h"
 
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRep_Builder.hxx>
 #include <DESTEP_Parameters.hxx>
-#include <Quantity_ColorRGBA.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <Message_ProgressIndicator.hxx>
 #include <Message_ProgressScope.hxx>
@@ -53,6 +53,9 @@ struct PlannedNode final {
     bool isAssembly{false};
     std::vector<std::string> solidIds;     // a part that bundles several solids: one per solid
     std::vector<PlannedNode> components;   // an assembly: one per component, in label order
+    // The colour set in Loupe for this part, or for each of its solids; empty for the file's own.
+    std::string color;
+    std::vector<std::string> solidColors;
     // What this copy has different from the source inside it, empty when nothing. Copies of a
     // definition that say the same here come out identical, so they can share one.
     std::string changes;
@@ -68,7 +71,6 @@ public:
         : ids_(imported.snapshot.sourceHash)
         , request_(request)
         , scale_(request.nativeToMillimeters)
-        , sourceColors_(XCAFDoc_DocumentTool::ColorTool(imported.native->document->Main()))
         , shapes_(XCAFDoc_DocumentTool::ShapeTool(target->Main()))
         , colors_(XCAFDoc_DocumentTool::ColorTool(target->Main()))
     {
@@ -104,6 +106,13 @@ private:
 
     [[nodiscard]] bool isMoved(const std::string& id) const { return moveOf(id).Form() != gp_Identity; }
 
+    // The colour set for a node, empty when it keeps the file's.
+    [[nodiscard]] std::string colorOf(const std::string& id) const
+    {
+        const auto found = request_.colors.find(id);
+        return found != request_.colors.end() && detail::colorFromHex(found->second) ? found->second : std::string{};
+    }
+
     // Mirrors StepImporter's visit(): the same kinds, in the same order.
     [[nodiscard]] PlannedNode plan(const TDF_Label& label, const TDF_Label& definition, const std::optional<std::string>& parentId)
     {
@@ -126,10 +135,12 @@ private:
                 const auto position = std::to_string(index);
                 if (!child.isAssembly && excluded(child.id)) node.changes += "-" + position + ";";
                 if (isMoved(child.id)) node.changes += "@" + child.id + ";";
+                if (!child.color.empty()) node.changes += position + child.color + ";";
                 if (!child.changes.empty()) node.changes += position + "(" + child.changes + ")";
             }
             return node;
         }
+        node.color = colorOf(node.id);
         int solidCount = 0;
         const auto shape = XCAFDoc_ShapeTool::GetShape(definition);
         for (TopExp_Explorer explorer(shape, TopAbs_SOLID); explorer.More(); explorer.Next()) ++solidCount;
@@ -137,6 +148,8 @@ private:
             const auto& solidId = node.solidIds.emplace_back(ids_.make(entry, "body-solid:" + std::to_string(index), node.id));
             if (excluded(solidId)) node.changes += "-s" + std::to_string(index) + ";";
             if (isMoved(solidId)) node.changes += "@" + solidId + ";";
+            const auto& solidColor = node.solidColors.emplace_back(colorOf(solidId));
+            if (!solidColor.empty()) node.changes += "s" + std::to_string(index) + solidColor + ";";
         }
         return node;
     }
@@ -148,14 +161,16 @@ private:
         return frame.Inverted().Multiplied(move).Multiplied(frame);
     }
 
-    void copyAttributes(const TDF_Label& from, const TDF_Label& to)
+    static void copyName(const TDF_Label& from, const TDF_Label& to)
     {
         occ::handle<TDataStd_Name> name;
         if (from.FindAttribute(TDataStd_Name::GetID(), name)) TDataStd_Name::Set(to, name->Get());
-        for (const auto type : {XCAFDoc_ColorGen, XCAFDoc_ColorSurf, XCAFDoc_ColorCurv}) {
-            Quantity_ColorRGBA color;
-            if (sourceColors_->GetColor(from, type, color)) colors_->SetColor(to, color, type);
-        }
+    }
+
+    void copyAttributes(const TDF_Label& from, const TDF_Label& to)
+    {
+        copyName(from, to);
+        detail::copyLabelColors(from, to, colors_);
     }
 
     [[nodiscard]] gp_Trsf scaled(gp_Trsf placement) const
@@ -179,11 +194,14 @@ private:
         const auto shape = XCAFDoc_ShapeTool::GetShape(definition);
         std::vector<TopoDS_Shape> keptSolids;
         std::vector<gp_Trsf> solidMoves;
+        std::vector<TopoDS_Shape> repainted;
+        std::vector<Quantity_Color> solidPaint;
         const int solidCount = static_cast<int>(planned.solidIds.size());
         int removedSolids = 0;
         bool solidsMoved = false;
         TopExp_Explorer explorer(shape, TopAbs_SOLID);
-        for (const auto& bodyId : planned.solidIds) {
+        for (std::size_t index = 0; index < planned.solidIds.size(); ++index) {
+            const auto& bodyId = planned.solidIds[index];
             const auto solid = explorer.Current();
             explorer.Next();
             if (excluded(bodyId)) {
@@ -191,6 +209,10 @@ private:
                 continue;
             }
             keptSolids.push_back(solid);
+            if (const auto color = detail::colorFromHex(planned.solidColors[index]); color && planned.color.empty()) {
+                repainted.push_back(solid);
+                solidPaint.push_back(*color);
+            }
             // One body of a multi-body part moved on its own: the move happens inside the
             // part, so this occurrence gets a definition of its own.
             solidMoves.push_back(inFrame(moveOf(bodyId), world));
@@ -201,38 +223,65 @@ private:
             removed_ += removedSolids;
             return std::nullopt;
         }
-        const auto key = labelEntry(definition);
+        // Copies share one part as long as they are the same colours: a recoloured copy of a part
+        // gets its own, which every CAD tool reads, where a colour on the placement alone is
+        // hidden by any colour the part's faces have.
+        auto key = labelEntry(definition) + "|" + planned.color;
+        for (const auto& color : planned.solidColors) key += "|" + color;
         const bool shared = removedSolids == 0 && !solidsMoved && !wholeMoved;
         if (shared) {
             if (const auto known = parts_by_definition_.find(key); known != parts_by_definition_.end()) return known->second;
         }
 
         TopoDS_Shape kept = scaled(shape);
+        // What the written shape was made from, piece by piece, to find its faces again.
+        struct Piece final { TopoDS_Shape source; TopoDS_Shape target; };
+        std::vector<Piece> pieces;
+        // The document knows a shape by its geometry, so one with colours of its own must not
+        // be the same geometry as the copy that keeps the file's.
+        const bool recoloured = !planned.color.empty() || !repainted.empty();
+        const auto own = [recoloured](const TopoDS_Shape& part) {
+            return recoloured ? BRepBuilderAPI_Copy(part, false, false).Shape() : part;
+        };
         if (removedSolids > 0 || solidsMoved) {
             removed_ += removedSolids;
             TopoDS_Compound compound;
             BRep_Builder builder;
             builder.MakeCompound(compound);
             for (std::size_t index = 0; index < keptSolids.size(); ++index) {
-                auto solid = scaled(keptSolids[index]);
+                auto solid = own(scaled(keptSolids[index]));
                 if (solidMoves[index].Form() != gp_Identity) solid = solid.Moved(TopLoc_Location(solidMoves[index]));
                 builder.Add(compound, solid);
+                pieces.push_back({keptSolids[index], solid});
             }
             kept = compound;
+        } else {
+            kept = own(kept);
+            pieces.push_back({shape, kept});
         }
-        if (wholeMoved) kept = kept.Moved(TopLoc_Location(wholeMove));
+        if (wholeMoved) {
+            kept = kept.Moved(TopLoc_Location(wholeMove));
+            for (auto& piece : pieces) piece.target = piece.target.Moved(TopLoc_Location(wholeMove));
+        }
         const auto label = shapes_->AddShape(kept, false, false);
-        copyAttributes(definition, label);
+        copyName(definition, label);
+        if (const auto color = detail::colorFromHex(planned.color)) {
+            colors_->SetColor(label, *color, XCAFDoc_ColorGen);
+            if (shared) parts_by_definition_.emplace(key, label);
+            return label;
+        }
+        detail::copyLabelColors(definition, label, colors_);
         // Face and edge colours live on sub-shape labels. Scaling builds new geometry, so
         // they are found through the unscaled shape and re-attached by position in it.
-        if (std::abs(scale_ - 1.0) <= 1e-12) {
-            NCollection_Sequence<TDF_Label> subShapes;
-            XCAFDoc_ShapeTool::GetSubShapes(definition, subShapes);
-            for (int index = 1; index <= subShapes.Length(); ++index) {
-                const auto source = subShapes.Value(index);
-                const auto subShape = XCAFDoc_ShapeTool::GetShape(source);
-                const auto target = shapes_->AddSubShape(label, subShape);
-                if (!target.IsNull()) copyAttributes(source, target);
+        for (const auto& [source, target] : pieces)
+            detail::copySubShapeColors(definition, source, target, label, shapes_, colors_, repainted);
+        if (!repainted.empty()) {
+            for (const auto& [source, target] : pieces) {
+                const detail::ShapeCounterparts counterparts(source, target);
+                for (std::size_t index = 0; index < repainted.size(); ++index) {
+                    if (const auto solid = counterparts.find(repainted[index]); !solid.IsNull())
+                        detail::paint(label, solid, solidPaint[index], shapes_, colors_);
+                }
             }
         }
         if (shared) parts_by_definition_.emplace(key, label);
@@ -257,7 +306,7 @@ private:
 
         NCollection_Sequence<TDF_Label> components;
         XCAFDoc_ShapeTool::GetComponents(planned.definition, components);
-        struct Kept final { TDF_Label component; TDF_Label child; gp_Trsf placement; };
+        struct Kept final { TDF_Label component; TDF_Label child; gp_Trsf placement; bool recoloured; };
         std::vector<Kept> kept;
         for (int index = 1; index <= components.Length(); ++index) {
             const auto component = components.Value(index);
@@ -276,15 +325,17 @@ private:
                 child = copyPart(node, placed);
                 if (child) ++parts_;
             }
-            if (child) kept.push_back({component, *child, movedPlacement});
+            if (child) kept.push_back({component, *child, movedPlacement, !node.color.empty()});
         }
         std::optional<TDF_Label> assembly;
         if (!kept.empty()) {
             assembly = shapes_->NewShape();
             copyAttributes(planned.definition, *assembly);
-            for (const auto& [component, child, placement] : kept) {
+            for (const auto& [component, child, placement, recoloured] : kept) {
                 const auto added = shapes_->AddComponent(*assembly, child, TopLoc_Location(placement));
-                if (!added.IsNull()) copyAttributes(component, added);
+                if (added.IsNull()) continue;
+                copyName(component, added);
+                if (!recoloured) detail::copyLabelColors(component, added, colors_);
             }
         }
         assemblies_.emplace(key, CopiedAssembly{assembly, parts_ - partsBefore, removed_ - removedBefore});
@@ -301,7 +352,6 @@ private:
     import::NodeIds ids_;
     const AssemblyExportRequest& request_;
     double scale_;
-    occ::handle<XCAFDoc_ColorTool> sourceColors_;
     occ::handle<XCAFDoc_ShapeTool> shapes_;
     occ::handle<XCAFDoc_ColorTool> colors_;
     std::unordered_map<std::string, TDF_Label> parts_by_definition_;

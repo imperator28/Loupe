@@ -73,6 +73,9 @@ private slots:
     void aMulticolouredPartsSwatchShowsTheColourOfMostOfItsSurface();
     void autoPartColoursGiveEachDefinitionItsOwnColour();
     void materialAndColourApplyToEverythingSelected();
+    void materialAndColourChangesUndoAsOneStep();
+    void allInstancesReachAPartDefinedMoreThanOnce();
+    void exportsCarryTheColoursSetInLoupe();
     void autoPartColoursTreatOneSharedFileColourAsNone();
 };
 
@@ -857,6 +860,11 @@ QStringList geometryNodeIds(const loupe::app::ApplicationController& controller)
     return nodeIds;
 }
 
+loupe::app::exporting::ExportWorkspaceController* exportWorkspaceOf(loupe::app::ApplicationController& controller)
+{
+    return qobject_cast<loupe::app::exporting::ExportWorkspaceController*>(controller.exportWorkspaceController());
+}
+
 } // namespace
 
 void ApplicationControllerTest::autoPartColoursGiveEachDefinitionItsOwnColour()
@@ -938,6 +946,149 @@ void ApplicationControllerTest::materialAndColourApplyToEverythingSelected()
     reopened.selectNodes(parts, parts.at(0), false);
     QVERIFY(reopened.clearActiveAppearanceColor(occurrence));
     QVERIFY(!reopened.activeAppearanceOverridden());
+}
+
+void ApplicationControllerTest::materialAndColourChangesUndoAsOneStep()
+{
+    const auto fixture = loupe::tests::writeTwoDefinitionAssembly(QStringLiteral("controller-appearance-undo.step").toStdString());
+    QTemporaryDir cacheDirectory;
+    const auto file = QUrl::fromLocalFile(QString::fromStdString(fixture.string()));
+    const auto occurrence = QStringLiteral("occurrence");
+    const auto red = QStringLiteral("#FF0055");
+    const auto green = QStringLiteral("#00AA55");
+    QStringList parts;
+    {
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cacheDirectory.path());
+        controller.openFile(file);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.importInProgress() && controller.documentState() == loupe::app::DocumentState::TreeReady, 10'000);
+        parts = geometryNodeIds(controller);
+        QCOMPARE(parts.size(), 2);
+        QVERIFY(!controller.canUndoAppearance());
+        QVERIFY(!controller.undoAppearance());
+
+        controller.selectNode(parts.at(0), false);
+        QVERIFY(controller.setActiveAppearanceColor(red, occurrence));
+        controller.selectNodes(parts, parts.at(0), false);
+        QVERIFY(controller.setActiveAppearanceColor(green, occurrence));
+        // The same again is no step of its own.
+        QVERIFY(controller.setActiveAppearanceColor(green, occurrence));
+        QVERIFY(controller.assignActiveMaterial(QStringLiteral("aluminum-6061"), occurrence));
+
+        // The undo does not depend on what is selected by then.
+        controller.selectNode(parts.at(1), false);
+        QVERIFY(controller.undoAppearance());
+        QCOMPARE(controller.activeMaterialId(), QString{});
+        QCOMPARE(controller.activeAppearanceColor(), green);
+        QVERIFY(controller.undoAppearance());
+        // Each part is back to what it was, not both to one colour.
+        QCOMPARE(controller.resolvedAppearanceColor(parts.at(0), {}), red);
+        QCOMPARE(controller.resolvedAppearanceColor(parts.at(1), {}), QString{});
+        QVERIFY(controller.redoAppearance());
+        for (const auto& part : parts) QCOMPARE(controller.resolvedAppearanceColor(part, {}), green);
+        QVERIFY(controller.canRedoAppearance());
+        QVERIFY(controller.undoAppearance());
+
+        // A new change leaves nothing to redo.
+        QVERIFY(controller.assignActiveMaterial(QStringLiteral("aluminum-6061"), occurrence));
+        QVERIFY(!controller.canRedoAppearance());
+        QVERIFY(controller.undoAppearance());
+    }
+    // What was undone is not stored either.
+    loupe::app::ApplicationController reopened(QStringLiteral(LOUPE_WORKER_PATH), cacheDirectory.path());
+    reopened.openFile(file);
+    QTRY_VERIFY_WITH_TIMEOUT(!reopened.importInProgress() && reopened.documentState() == loupe::app::DocumentState::TreeReady, 10'000);
+    QCOMPARE(reopened.resolvedAppearanceColor(parts.at(0), {}), red);
+    QCOMPARE(reopened.resolvedAppearanceColor(parts.at(1), {}), QString{});
+    QVERIFY(!reopened.canUndoAppearance());
+}
+
+void ApplicationControllerTest::allInstancesReachAPartDefinedMoreThanOnce()
+{
+    // One bolt in each of three sub-assemblies, each with a definition of its own (#51).
+    const auto fixture = loupe::tests::writeDuplicatedDefinitionAssembly(QStringLiteral("controller-duplicated.step").toStdString());
+    QTemporaryDir cacheDirectory;
+    const auto file = QUrl::fromLocalFile(QString::fromStdString(fixture.string()));
+    const auto blue = QStringLiteral("#2060C0");
+    QStringList bolts;
+    QStringList others;
+    {
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cacheDirectory.path());
+        controller.openFile(file);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.importInProgress() && controller.documentState() == loupe::app::DocumentState::TreeReady, 10'000);
+        const auto parts = geometryNodeIds(controller);
+        QCOMPARE(parts.size(), 6);
+        // Bolt and other, sub-assembly by sub-assembly.
+        for (qsizetype index = 0; index < parts.size(); ++index) (index % 2 == 0 ? bolts : others).append(parts.at(index));
+
+        controller.selectNode(bolts.at(1), false);
+        QVERIFY(controller.setActiveAppearanceColor(blue, QStringLiteral("definition")));
+        for (const auto& bolt : bolts) QCOMPARE(controller.resolvedAppearanceColor(bolt, {}), blue);
+        for (const auto& other : others) QCOMPARE(controller.resolvedAppearanceColor(other, {}), QString{});
+
+        // The export bucket lists them once, and the other three parts each on their own.
+        exportWorkspaceOf(controller)->setAllChecked(true);
+        QList<int> copies;
+        for (const auto& row : exportWorkspaceOf(controller)->bucketRows())
+            if (bolts.contains(row.toMap().value(QStringLiteral("nodeId")).toString())) copies.append(row.toMap().value(QStringLiteral("copyCount")).toInt());
+        QCOMPARE(copies, QList<int>{3});
+    }
+    loupe::app::ApplicationController reopened(QStringLiteral(LOUPE_WORKER_PATH), cacheDirectory.path());
+    reopened.openFile(file);
+    QTRY_VERIFY_WITH_TIMEOUT(!reopened.importInProgress() && reopened.documentState() == loupe::app::DocumentState::TreeReady, 10'000);
+    for (const auto& bolt : bolts) QCOMPARE(reopened.resolvedAppearanceColor(bolt, {}), blue);
+    for (const auto& other : others) QCOMPARE(reopened.resolvedAppearanceColor(other, {}), QString{});
+}
+
+void ApplicationControllerTest::exportsCarryTheColoursSetInLoupe()
+{
+    // Both ways out of the app, through the worker, and read back by a fresh one (#53).
+    const auto fixture = loupe::tests::writeTwoDefinitionAssembly(QStringLiteral("controller-export-colours.step").toStdString(),
+                                                                  Quantity_Color(0.792, 0.820, 0.933, Quantity_TOC_sRGB));
+    QTemporaryDir directory;
+    const auto fileColor = QStringLiteral("#CAD1EE");
+    const auto purple = QStringLiteral("#8040C0");
+    // The colours a file opens with, by tree order.
+    const auto coloursOf = [](const QString& path) {
+        loupe::app::ApplicationController reader(QStringLiteral(LOUPE_WORKER_PATH));
+        reader.openFile(QUrl::fromLocalFile(path));
+        static_cast<void>(QTest::qWaitFor([&reader] {
+            return !reader.importInProgress() && reader.documentState() == loupe::app::DocumentState::TreeReady;
+        }, 10'000));
+        QStringList colours;
+        for (const auto& nodeId : geometryNodeIds(reader)) {
+            reader.setActiveNodeId(nodeId);
+            colours.append(reader.activeResolvedAppearanceColor());
+        }
+        return colours;
+    };
+
+    loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), directory.filePath(QStringLiteral("cache")));
+    controller.openFile(QUrl::fromLocalFile(QString::fromStdString(fixture.string())));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.importInProgress() && controller.documentState() == loupe::app::DocumentState::TreeReady, 10'000);
+    const auto parts = geometryNodeIds(controller);
+    QCOMPARE(parts.size(), 2);
+    controller.selectNode(parts.at(1), false);
+    QVERIFY(controller.setActiveAppearanceColor(purple, QStringLiteral("occurrence")));
+    // On screen only: an automatic colour is not the user's, and is not written.
+    controller.setPartColorMode(QStringLiteral("shades"));
+
+    const auto assembly = directory.filePath(QStringLiteral("assembly.step"));
+    QVERIFY(controller.exportAssemblyWithoutHiddenParts(QUrl::fromLocalFile(assembly)));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.assemblyExportSucceeded(), 10'000);
+    QCOMPARE(coloursOf(assembly), (QStringList{fileColor, purple}));
+
+    auto* workspace = exportWorkspaceOf(controller);
+    workspace->setDestination(directory.path());
+    workspace->setFormat(QStringLiteral("STEP"));
+    for (const auto& part : parts) workspace->setChecked(part, true);
+    QVERIFY(workspace->exportReviewedPlan());
+    QTRY_VERIFY_WITH_TIMEOUT(!workspace->exporting(), 10'000);
+    QCOMPARE(workspace->planRows().size(), 2);
+    for (const auto& row : workspace->planRows()) {
+        const auto map = row.toMap();
+        const auto recoloured = map.value(QStringLiteral("nodeId")).toString() == parts.at(1);
+        QCOMPARE(coloursOf(map.value(QStringLiteral("path")).toString()), QStringList{recoloured ? purple : fileColor});
+    }
 }
 
 void ApplicationControllerTest::autoPartColoursTreatOneSharedFileColourAsNone()

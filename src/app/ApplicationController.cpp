@@ -48,7 +48,8 @@ namespace {
 // material assignment don't treat unrelated sibling bodies as one part.
 // Bumped again (-8): an inch file is no longer misread as unresolved with a 1.0
 // factor, so a cached snapshot carries a unit decision export would get wrong.
-const auto kImporterVersion = QStringLiteral("step-importer-10");
+// -11: nodes say which part they are a copy of, and a solid of a multi-body part has its colour.
+const auto kImporterVersion = QStringLiteral("step-importer-11");
 const auto kMeshProfile = QStringLiteral("progressive-1");
 // Mesh payloads now contain the composed occurrence transform.  Keep older
 // local-coordinate payloads out of the replay cache.
@@ -56,6 +57,7 @@ const auto kMeshProfile = QStringLiteral("progressive-1");
 // -5: file colours are sRGB hex, no longer OCCT's linear values written as hex.
 const auto kGeometryCacheProfile = QStringLiteral("progressive-5-srgb-colours");
 constexpr auto kGeometryCacheMagic = "LGC1";
+constexpr qsizetype kAppearanceUndoLimit = 100;
 
 [[nodiscard]] std::optional<loupe::app::render::PartPaletteStyle> partPaletteStyle(const QString& mode)
 {
@@ -292,7 +294,12 @@ ApplicationController::ApplicationController(const QString& workerExecutable, co
     });
     connect(&exportWorkspaceController_, &exporting::ExportWorkspaceController::executeRequested,
             this, [this](const QByteArray& planJson, const QString& fingerprint) {
-        activeExportRequestId_ = workerClient_.executeExportPlan(planJson, fingerprint);
+        // The reviewed plan decides the files; the colours the user set go along with it.
+        auto plan = QJsonDocument::fromJson(planJson).object();
+        QJsonObject colors;
+        for (const auto& [nodeId, color] : userColors()) colors.insert(nodeId, color);
+        plan.insert(QStringLiteral("colors"), colors);
+        activeExportRequestId_ = workerClient_.executeExportPlan(QJsonDocument(plan).toJson(QJsonDocument::Compact), fingerprint);
         exportWorkspaceController_.setExportRequestId(activeExportRequestId_);
     });
     connect(&exportWorkspaceController_, &exporting::ExportWorkspaceController::cancelRequested,
@@ -623,6 +630,7 @@ void ApplicationController::openFile(const QUrl& file)
     geometryByNode_.clear();
     parentByNode_.clear();
     definitionByNode_.clear();
+    partByNode_.clear();
     visibilityModel_.setNodes({});
     opacityByNode_.clear();
     transparentWithoutEdges_.clear();
@@ -641,6 +649,8 @@ void ApplicationController::openFile(const QUrl& file)
     autoPartColorByKey_.clear();
     displayNameByNode_.clear();
     persistedAppearanceByKey_.clear();
+    appearanceUndo_.clear();
+    appearanceRedo_.clear();
     modelExtentMm_ = 0.0;
     effectiveUnit_ = QStringLiteral("mm");
     connectionAttempts_ = 0;
@@ -1449,16 +1459,19 @@ bool ApplicationController::exportAssemblyWithoutHiddenParts(const QUrl& destina
 {
     if (activeAssemblyExportRequestId_ != 0 || documentState_ != DocumentState::TreeReady || importInProgress_) return false;
     if (!destination.isLocalFile()) return false;
-    QStringList hidden;
+    protocol::ExportAssembly request;
+    request.destination = destination.toLocalFile();
     for (auto it = geometryByNode_.cbegin(); it != geometryByNode_.cend(); ++it)
-        if (!visibilityModel_.isVisible(it.key())) hidden.append(it.key());
+        if (!visibilityModel_.isVisible(it.key())) request.excludedNodeIds.append(it.key());
+    request.outputUnit = effectiveUnit_;
+    request.colors = userColors();
     assemblyExportMessage_.clear();
     assemblyExportSucceeded_ = false;
     activeAssemblyExportExploded_ = false;
     assemblyExportStageKey_ = QStringLiteral("copy");
     assemblyExportProgress_ = 0.0;
     emit assemblyExportProgressChanged();
-    activeAssemblyExportRequestId_ = workerClient_.exportAssembly(destination.toLocalFile(), hidden, effectiveUnit_);
+    activeAssemblyExportRequestId_ = workerClient_.exportAssembly(std::move(request));
     emit assemblyExportChanged();
     return true;
 }
@@ -1491,6 +1504,8 @@ bool ApplicationController::exportExplodedAssembly(const QUrl& destination, cons
         if (!visibilityModel_.isVisible(it.key())) request.excludedNodeIds.append(it.key());
     request.outputUnit = effectiveUnit_;
     request.format = format;
+    // The mesh and drawing formats have no part colours.
+    if (format == QStringLiteral("step")) request.colors = userColors();
     const auto& transforms = explodeController_.ownTransforms();
     for (auto it = transforms.cbegin(); it != transforms.cend(); ++it) {
         const auto rotation = QQuaternion::fromRotationMatrix(it.value().toGenericMatrix<3, 3>()).normalized();
@@ -1539,6 +1554,7 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
     geometryByNode_.clear();
     parentByNode_.clear();
     definitionByNode_.clear();
+    partByNode_.clear();
     displayNameByNode_.clear();
     double modelExtent = 0.0;
     QStringList geometryInTreeOrder;
@@ -1558,11 +1574,16 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
         modelExtentMm_ = modelExtent;
         emit modelExtentChanged();
     }
+    const auto partIdOf = [](const QJsonObject& node) {
+        return node.value(QStringLiteral("partId")).toString(node.value(QStringLiteral("definitionId")).toString());
+    };
     QHash<QString, int> quantities;
     for (const auto& value : nodes) {
         const auto object = value.toObject();
-        const auto definitionId = object.value(QStringLiteral("definitionId")).toString();
-        if (!definitionId.isEmpty()) ++quantities[definitionId];
+        // The definition's own row is not a copy of the part.
+        if (object.value(QStringLiteral("kind")).toInt() == static_cast<int>(domain::NodeKind::Definition)) continue;
+        const auto partId = partIdOf(object);
+        if (!partId.isEmpty()) ++quantities[partId];
     }
     struct TreeSourceNode {
         QString id;
@@ -1570,6 +1591,7 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
         int kind{};
         QString name;
         QString definitionId;
+        QString partId;
         bool hasChildren{};
         bool isImplementationWrapper{};
     };
@@ -1586,6 +1608,7 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
             object.value(QStringLiteral("kind")).toInt(),
             object.value(QStringLiteral("name")).toString(),
             object.value(QStringLiteral("definitionId")).toString(),
+            partIdOf(object),
         };
         treeSourceNodes.push_back(std::move(node));
     }
@@ -1629,13 +1652,14 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
         parentByNode_.insert(node.id, node.parentId);
         displayNameByNode_.insert(node.id, displayName);
         if (!node.definitionId.isEmpty()) definitionByNode_.insert(node.id, node.definitionId);
+        if (!node.partId.isEmpty()) partByNode_.insert(node.id, node.partId);
         if (node.isImplementationWrapper) continue;
         treeNodes.push_back({
             node.id,
             visibleParentId(node.parentId),
             QString::number(node.kind),
             displayName,
-            quantities.value(node.definitionId),
+            quantities.value(node.partId),
         });
     }
     assemblyTreeModel_.replaceSnapshot(treeNodes);
@@ -1644,12 +1668,12 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
     QHash<QString, QString> explodeParents;
     for (const auto& node : treeSourceNodes) explodeParents.insert(node.id, visibleParentId(node.parentId));
     explodeController_.setHierarchy(explodeParents);
-    // One palette slot per part definition, so every instance of a repeated part shares a
+    // One palette slot per part, so every instance of a repeated part shares a
     // colour, taken in tree order so neighbouring parts sit far apart in the palette walk.
     partColorKeys_.clear();
     QSet<QString> seenPartColorKeys;
     for (const auto& nodeId : geometryInTreeOrder) {
-        const auto key = definitionByNode_.value(nodeId, nodeId);
+        const auto key = partByNode_.value(nodeId, nodeId);
         if (!seenPartColorKeys.contains(key)) {
             seenPartColorKeys.insert(key);
             partColorKeys_.append(key);
@@ -1704,14 +1728,14 @@ QStringList ApplicationController::geometryNodesForScope(const QString& scope) c
     const auto selected = geometryNodesForSelection();
     if (scope != QStringLiteral("definition") || selected.isEmpty()) return selected;
     QStringList result;
-    QSet<QString> definitions;
+    QSet<QString> parts;
     for (const auto& nodeId : selected) {
-        const auto definitionId = definitionByNode_.value(nodeId);
-        if (definitionId.isEmpty()) result.append(nodeId);
-        else definitions.insert(definitionId);
+        const auto partId = partByNode_.value(nodeId);
+        if (partId.isEmpty()) result.append(nodeId);
+        else parts.insert(partId);
     }
-    for (auto it = definitionByNode_.cbegin(); it != definitionByNode_.cend(); ++it) {
-        if (definitions.contains(it.value()) && geometryByNode_.contains(it.key())) result.append(it.key());
+    for (auto it = partByNode_.cbegin(); it != partByNode_.cend(); ++it) {
+        if (parts.contains(it.value()) && geometryByNode_.contains(it.key())) result.append(it.key());
     }
     return result;
 }
@@ -1720,6 +1744,8 @@ QStringList ApplicationController::appearanceTargetsForScope(const QString& scop
 {
     const auto nodes = geometryNodesForScope(scope);
     if (scope != QStringLiteral("definition")) return nodes;
+    // One record per definition, which is what saved ones name; a part the file defines
+    // several times over gets one for each.
     QStringList targets;
     for (const auto& nodeId : nodes) {
         if (const auto definitionId = definitionByNode_.value(nodeId); !definitionId.isEmpty()) targets.append(definitionId);
@@ -1754,30 +1780,82 @@ void ApplicationController::applyAppearanceOverride(const cache::AppearanceOverr
     }
 }
 
-bool ApplicationController::saveAppearanceOverrides(const QStringList& targets, const QString& scope,
-                                                    const std::function<void(cache::AppearanceOverride&)>& change)
+bool ApplicationController::changeAppearance(const QString& scope, const std::function<void(cache::AppearanceOverride&)>& changeRecord,
+                                             const std::function<void(AppearanceState&, const QString& nodeId)>& changeNode)
 {
-    if (!overrideStore_ || !pendingSource_ || targets.isEmpty()) return false;
-    QVector<cache::AppearanceOverride> records;
-    records.reserve(targets.size());
+    const auto nodes = geometryNodesForScope(scope);
+    const auto targets = appearanceTargetsForScope(scope);
+    if (nodes.isEmpty() || targets.isEmpty() || targets.contains(QString{})) return false;
+    AppearanceStep step;
     for (const auto& target : targets) {
-        if (target.isEmpty()) return false;
         auto record = persistedAppearanceByKey_.value(scope + QLatin1Char('|') + target);
         record.targetId = target;
         record.scope = scope;
-        change(record);
-        records.append(record);
+        step.before.records.append(record);
+        changeRecord(record);
+        step.after.records.append(record);
     }
+    for (const auto& nodeId : nodes) {
+        step.before.materials.insert(nodeId, materialByNode_.value(nodeId));
+        step.before.colors.insert(nodeId, appearanceByNode_.value(nodeId));
+    }
+    step.after.materials = step.before.materials;
+    step.after.colors = step.before.colors;
+    for (const auto& nodeId : nodes) changeNode(step.after, nodeId);
+    if (!applyAppearance(step.after)) return false;
+    // Setting what is already set leaves nothing to undo.
+    const auto sameRecords = std::equal(step.before.records.cbegin(), step.before.records.cend(), step.after.records.cbegin(),
+                                        [](const cache::AppearanceOverride& a, const cache::AppearanceOverride& b) {
+                                            return a.materialId == b.materialId && a.color == b.color;
+                                        });
+    if (!sameRecords || step.before.materials != step.after.materials || step.before.colors != step.after.colors) {
+        appearanceUndo_.append(std::move(step));
+        if (appearanceUndo_.size() > kAppearanceUndoLimit) appearanceUndo_.removeFirst();
+        appearanceRedo_.clear();
+    }
+    emit componentPropertiesChanged();
+    return true;
+}
+
+// Stores and shows a state; false, with nothing changed, when it could not be stored.
+bool ApplicationController::applyAppearance(const AppearanceState& state)
+{
+    if (!overrideStore_ || !pendingSource_) return false;
     try {
-        overrideStore_->saveAppearances(*pendingSource_, records);
+        overrideStore_->saveAppearances(*pendingSource_, state.records);
     } catch (const std::exception&) {
         return false;
     }
-    for (const auto& record : std::as_const(records)) {
-        const auto key = scope + QLatin1Char('|') + record.targetId;
+    for (const auto& record : state.records) {
+        const auto key = record.scope + QLatin1Char('|') + record.targetId;
         if (record.materialId.isEmpty() && record.color.isEmpty()) persistedAppearanceByKey_.remove(key);
         else persistedAppearanceByKey_.insert(key, record);
     }
+    for (auto it = state.materials.cbegin(); it != state.materials.cend(); ++it) {
+        // A material removed from the library since is no material.
+        if (it.value().isEmpty() || !materialLibrary_.find(it.value())) materialByNode_.remove(it.key());
+        else materialByNode_.insert(it.key(), it.value());
+    }
+    for (auto it = state.colors.cbegin(); it != state.colors.cend(); ++it) {
+        if (it.value().isEmpty()) appearanceByNode_.remove(it.key());
+        else appearanceByNode_.insert(it.key(), it.value());
+    }
+    return true;
+}
+
+bool ApplicationController::undoAppearance()
+{
+    if (appearanceUndo_.isEmpty() || !applyAppearance(appearanceUndo_.constLast().before)) return false;
+    appearanceRedo_.append(appearanceUndo_.takeLast());
+    emit componentPropertiesChanged();
+    return true;
+}
+
+bool ApplicationController::redoAppearance()
+{
+    if (appearanceRedo_.isEmpty() || !applyAppearance(appearanceRedo_.constLast().after)) return false;
+    appearanceUndo_.append(appearanceRedo_.takeLast());
+    emit componentPropertiesChanged();
     return true;
 }
 
@@ -1898,19 +1976,9 @@ bool ApplicationController::assignActiveMaterial(const QString& materialId)
 
 bool ApplicationController::assignActiveMaterial(const QString& materialId, const QString& scope)
 {
-    const auto nodes = geometryNodesForScope(scope);
-    if (nodes.isEmpty()) return false;
-    const auto targets = appearanceTargetsForScope(scope);
-    if (targets.isEmpty()) return false;
     if (!materialId.isEmpty() && !materialLibrary_.find(materialId)) return false;
-    if (!saveAppearanceOverrides(targets, scope, [&](cache::AppearanceOverride& record) { record.materialId = materialId; })) return false;
-    if (materialId.isEmpty()) {
-        for (const auto& nodeId : nodes) materialByNode_.remove(nodeId);
-    } else {
-        for (const auto& nodeId : nodes) materialByNode_.insert(nodeId, materialId);
-    }
-    emit componentPropertiesChanged();
-    return true;
+    return changeAppearance(scope, [&](cache::AppearanceOverride& record) { record.materialId = materialId; },
+                            [&](AppearanceState& state, const QString& nodeId) { state.materials.insert(nodeId, materialId); });
 }
 
 QString ApplicationController::activeAppearanceColor() const
@@ -1938,25 +2006,16 @@ QString ApplicationController::activeResolvedAppearanceColor() const
 bool ApplicationController::setActiveAppearanceColor(const QString& color, const QString& scope)
 {
     const QColor parsed(color);
-    const auto nodes = geometryNodesForScope(scope);
-    const auto targets = appearanceTargetsForScope(scope);
-    if (!parsed.isValid() || nodes.isEmpty() || targets.isEmpty()) return false;
+    if (!parsed.isValid()) return false;
     const auto normalized = parsed.name(QColor::HexRgb).toUpper();
-    if (!saveAppearanceOverrides(targets, scope, [&](cache::AppearanceOverride& record) { record.color = normalized; })) return false;
-    for (const auto& nodeId : nodes) appearanceByNode_.insert(nodeId, normalized);
-    emit componentPropertiesChanged();
-    return true;
+    return changeAppearance(scope, [&](cache::AppearanceOverride& record) { record.color = normalized; },
+                            [&](AppearanceState& state, const QString& nodeId) { state.colors.insert(nodeId, normalized); });
 }
 
 bool ApplicationController::clearActiveAppearanceColor(const QString& scope)
 {
-    const auto nodes = geometryNodesForScope(scope);
-    const auto targets = appearanceTargetsForScope(scope);
-    if (nodes.isEmpty() || targets.isEmpty()) return false;
-    if (!saveAppearanceOverrides(targets, scope, [](cache::AppearanceOverride& record) { record.color.clear(); })) return false;
-    for (const auto& nodeId : nodes) appearanceByNode_.remove(nodeId);
-    emit componentPropertiesChanged();
-    return true;
+    return changeAppearance(scope, [](cache::AppearanceOverride& record) { record.color.clear(); },
+                            [](AppearanceState& state, const QString& nodeId) { state.colors.insert(nodeId, QString{}); });
 }
 
 QString ApplicationController::resolvedAppearanceColor(const QString& nodeId, const QString& sourceColor) const
@@ -1976,6 +2035,21 @@ QString ApplicationController::resolvedAppearanceColor(const QString& nodeId, co
     // Empty when nothing colours the part: the caller draws its theme's neutral body colour,
     // the same one in the viewport and in the inspector swatch.
     return sourceColor;
+}
+
+QVector<protocol::NodeColor> ApplicationController::userColors() const
+{
+    // What resolvedAppearanceColor() shows, less the file's own colours, which the exporters
+    // carry over themselves, and the automatic ones, which only help tell parts apart on screen.
+    QVector<protocol::NodeColor> result;
+    for (auto it = geometryByNode_.cbegin(); it != geometryByNode_.cend(); ++it) {
+        auto color = appearanceByNode_.value(it.key());
+        if (color.isEmpty()) {
+            if (const auto material = materialByNode_.value(it.key()); !material.isEmpty()) color = materialLibrary_.colorFor(material);
+        }
+        if (const QColor parsed(color); parsed.isValid()) result.append({it.key(), parsed.name(QColor::HexRgb).toUpper()});
+    }
+    return result;
 }
 
 void ApplicationController::setPartColorMode(const QString& mode)
@@ -2091,7 +2165,7 @@ QString ApplicationController::autoPartColor(const QString& nodeId) const
 {
     const auto style = partPaletteStyle(partColorMode_);
     if (!style) return {};
-    const auto key = definitionByNode_.value(nodeId, nodeId);
+    const auto key = partByNode_.value(nodeId, nodeId);
     if (const auto cached = autoPartColorByKey_.constFind(key); cached != autoPartColorByKey_.cend()) return *cached;
     // A part the snapshot did not list (it should not happen) still gets a stable slot.
     const auto position = partColorPositionByKey_.value(key, static_cast<int>(qHash(key) % 4093U + static_cast<std::size_t>(partColorKeys_.size())));

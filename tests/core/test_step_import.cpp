@@ -7,6 +7,7 @@
 #include "fixtures/FixtureFactory.h"
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace {
@@ -100,6 +101,38 @@ TEST_CASE("STEP importer splits a multi-solid component's compound into selectab
     REQUIRE(std::ranges::count(result.native->shapeNodeIds, container->id) == 0);
     REQUIRE(std::ranges::count(result.native->shapeNodeIds, splitBodies[0]->id) == 1);
     REQUIRE(std::ranges::count(result.native->shapeNodeIds, splitBodies[1]->id) == 1);
+}
+
+TEST_CASE("a part defined again in every sub-assembly is known as one part", "[step][import][parts]")
+{
+    const auto file = loupe::tests::writeDuplicatedDefinitionAssembly("duplicated-definitions.step");
+    const auto result = loupe::import::StepImporter {}.read(file);
+    REQUIRE(result.definitionCount == 6);
+
+    std::vector<const loupe::domain::AssemblyNode*> bolts;
+    std::vector<const loupe::domain::AssemblyNode*> others;
+    for (const auto& node : result.snapshot.nodes) {
+        if (node.kind != loupe::domain::NodeKind::Occurrence) continue;
+        (std::abs(node.placement.columnMajor[13]) < 1e-9 ? bolts : others).push_back(&node);
+    }
+    REQUIRE(bolts.size() == 3);
+    REQUIRE(others.size() == 3);
+    // Each keeps the file's own definition, and all name the same part.
+    REQUIRE(bolts[0]->definitionId != bolts[1]->definitionId);
+    REQUIRE(bolts[1]->definitionId != bolts[2]->definitionId);
+    REQUIRE(bolts[0]->partId.has_value());
+    REQUIRE(bolts[0]->partId == bolts[0]->definitionId);
+    REQUIRE(bolts[1]->partId == bolts[0]->partId);
+    REQUIRE(bolts[2]->partId == bolts[0]->partId);
+    // Longer, or its mirror image, under the same name; and its very shape under another.
+    for (const auto* other : others) REQUIRE_FALSE(other->partId.has_value());
+}
+
+TEST_CASE("a part defined once has no other part to name", "[step][import][parts]")
+{
+    const auto result = loupe::import::StepImporter {}.read(
+        loupe::tests::writeRepeatedBoxAssembly("single-definition.step", FixtureUnit::Millimeter));
+    for (const auto& node : result.snapshot.nodes) REQUIRE_FALSE(node.partId.has_value());
 }
 
 TEST_CASE("STEP importer keeps declared inch and transferred XCAF unit evidence distinct", "[step][inch metadata]")

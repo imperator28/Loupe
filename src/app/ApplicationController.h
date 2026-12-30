@@ -74,6 +74,9 @@ class ApplicationController : public QObject {
     // Those colours, each once: at most the three a swatch has room for; "" is uncoloured.
     Q_PROPERTY(QStringList activeAppearanceColors READ activeAppearanceColors NOTIFY componentPropertiesChanged)
     // Some selected part has a colour of the user's, for Clear to take away.
+    // Material and colour changes, one step each however many parts they were made to.
+    Q_PROPERTY(bool canUndoAppearance READ canUndoAppearance NOTIFY componentPropertiesChanged)
+    Q_PROPERTY(bool canRedoAppearance READ canRedoAppearance NOTIFY componentPropertiesChanged)
     Q_PROPERTY(bool activeAppearanceOverridden READ activeAppearanceOverridden NOTIFY componentPropertiesChanged)
     Q_PROPERTY(bool cacheHit READ cacheHit NOTIFY cacheHitChanged)
     Q_PROPERTY(double modelExtentMm READ modelExtentMm NOTIFY modelExtentChanged)
@@ -168,6 +171,8 @@ public:
     [[nodiscard]] bool activeAppearanceMixed() const { return activeAppearanceColors().size() > 1; }
     [[nodiscard]] QStringList activeAppearanceColors() const;
     [[nodiscard]] bool activeAppearanceOverridden() const;
+    [[nodiscard]] bool canUndoAppearance() const noexcept { return !appearanceUndo_.isEmpty(); }
+    [[nodiscard]] bool canRedoAppearance() const noexcept { return !appearanceRedo_.isEmpty(); }
     [[nodiscard]] bool cacheHit() const noexcept { return cacheHit_; }
     [[nodiscard]] double modelExtentMm() const noexcept { return modelExtentMm_; }
     [[nodiscard]] ViewerPresentation viewerPresentation() const noexcept { return viewerPresentation_; }
@@ -317,6 +322,8 @@ public:
     Q_INVOKABLE bool assignActiveMaterial(const QString& materialId, const QString& scope);
     Q_INVOKABLE bool setActiveAppearanceColor(const QString& color, const QString& scope);
     Q_INVOKABLE bool clearActiveAppearanceColor(const QString& scope);
+    Q_INVOKABLE bool undoAppearance();
+    Q_INVOKABLE bool redoAppearance();
     Q_INVOKABLE QString resolvedAppearanceColor(const QString& nodeId, const QString& sourceColor) const;
     // A new arrangement of the same palette.
     Q_INVOKABLE void shufflePartColors();
@@ -401,9 +408,17 @@ private:
     [[nodiscard]] QStringList appearanceTargetsForScope(const QString& scope) const;
     void loadAppearanceOverrides();
     void applyAppearanceOverride(const cache::AppearanceOverride& record);
-    // Gives every target its new record, in one write: all of them, or on an error none.
-    [[nodiscard]] bool saveAppearanceOverrides(const QStringList& targets, const QString& scope,
-                                               const std::function<void(cache::AppearanceOverride&)>& change);
+    // One material or colour change: what was stored and shown before it, and after.
+    struct AppearanceState final {
+        QVector<cache::AppearanceOverride> records;
+        QHash<QString, QString> materials;   // by node; empty where it had none
+        QHash<QString, QString> colors;
+    };
+    struct AppearanceStep final { AppearanceState before; AppearanceState after; };
+    // Sets one property of the selection's appearance, stored and shown, as one undoable step.
+    [[nodiscard]] bool changeAppearance(const QString& scope, const std::function<void(cache::AppearanceOverride&)>& changeRecord,
+                                        const std::function<void(AppearanceState&, const QString& nodeId)>& changeNode);
+    [[nodiscard]] bool applyAppearance(const AppearanceState& state);
     void resetImportProgress();
     void setImportProgress(const QString& stage, double fraction);
     void appendCachedMesh(const QString& nodeId, const QString& segmentKey, const QString& sourceColor, const QByteArray& payload);
@@ -427,6 +442,8 @@ private:
     // The same for a copy of a shared mesh, as drawn under its placement.
     void notePartBounds(const QString& nodeId, const QByteArray& sharedPayload, const QVector<float>& placement);
     void rebuildPartColorOrder();
+    // The colours the user chose, by appearance or material, for each part that has one.
+    [[nodiscard]] QVector<protocol::NodeColor> userColors() const;
     [[nodiscard]] QString autoPartColor(const QString& nodeId) const;
     void partColorsUpdated();
     void saveGeometryCache();
@@ -519,6 +536,9 @@ private:
     QHash<QString, ComponentGeometry> geometryByNode_;
     QHash<QString, QString> parentByNode_;
     QHash<QString, QString> definitionByNode_;
+    // The part each node is a copy of: its definition, or the first of several where the file
+    // defines one part more than once.
+    QHash<QString, QString> partByNode_;
     QHash<QString, QString> materialByNode_;
     QHash<QString, QString> appearanceByNode_;
     // A part's file colour for its swatch: the colour of most of its surface. A part arrives
@@ -545,6 +565,8 @@ private:
     mutable QHash<QString, QString> autoPartColorByKey_;
     QHash<QString, QString> displayNameByNode_;
     QHash<QString, cache::AppearanceOverride> persistedAppearanceByKey_;
+    QVector<AppearanceStep> appearanceUndo_;
+    QVector<AppearanceStep> appearanceRedo_;
     tools::MeasurementController measurementController_{this};
     tools::SectionController sectionController_{this};
     tools::ExplodeController explodeController_{this};
