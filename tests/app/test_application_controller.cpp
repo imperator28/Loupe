@@ -72,6 +72,7 @@ private slots:
     void uncolouredPartsCarryNoColourAndContainersShowTheirGeometry();
     void aMulticolouredPartsSwatchShowsTheColourOfMostOfItsSurface();
     void autoPartColoursGiveEachDefinitionItsOwnColour();
+    void materialAndColourApplyToEverythingSelected();
     void autoPartColoursTreatOneSharedFileColourAsNone();
 };
 
@@ -889,6 +890,54 @@ void ApplicationControllerTest::autoPartColoursGiveEachDefinitionItsOwnColour()
     controller.setPartColorMode(QStringLiteral("unknown"));
     QCOMPARE(controller.partColorMode(), QStringLiteral("file"));
     QCOMPARE(controller.resolvedAppearanceColor(parts.at(1), {}), QString{});
+}
+
+void ApplicationControllerTest::materialAndColourApplyToEverythingSelected()
+{
+    // They went to the part clicked last only (#48).
+    const auto fixture = loupe::tests::writeTwoDefinitionAssembly(QStringLiteral("controller-selection-appearance.step").toStdString());
+    QTemporaryDir cacheDirectory;
+    const auto file = QUrl::fromLocalFile(QString::fromStdString(fixture.string()));
+    const auto aluminium = QStringLiteral("aluminum-6061");
+    const auto occurrence = QStringLiteral("occurrence");
+    QStringList parts;
+    {
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cacheDirectory.path());
+        controller.openFile(file);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.importInProgress() && controller.documentState() == loupe::app::DocumentState::TreeReady, 10'000);
+        parts = geometryNodeIds(controller);
+        QCOMPARE(parts.size(), 2);
+
+        controller.selectNode(parts.at(0), false);
+        QVERIFY(controller.assignActiveMaterial(aluminium, occurrence));
+        QVERIFY(controller.setActiveAppearanceColor(QStringLiteral("#FF0055"), occurrence));
+        // The panel says so when the parts differ, and Clear is offered for any of them.
+        controller.selectNode(parts.at(1), true);
+        QVERIFY(controller.activeMaterialMixed());
+        QCOMPARE(controller.activeMaterialId(), QString{});
+        QVERIFY(controller.activeAppearanceMixed());
+        QCOMPARE(controller.activeAppearanceColors().size(), 2);
+        QVERIFY(controller.activeAppearanceOverridden());
+
+        QVERIFY(controller.assignActiveMaterial(aluminium, occurrence));
+        QVERIFY(controller.setActiveAppearanceColor(QStringLiteral("#00AA55"), occurrence));
+        QVERIFY(!controller.activeMaterialMixed());
+        QVERIFY(!controller.activeAppearanceMixed());
+        QCOMPARE(controller.activeMaterialId(), aluminium);
+        for (const auto& part : parts) QCOMPARE(controller.resolvedAppearanceColor(part, {}), QStringLiteral("#00AA55"));
+    }
+    // Both were stored, and Clear takes both away.
+    loupe::app::ApplicationController reopened(QStringLiteral(LOUPE_WORKER_PATH), cacheDirectory.path());
+    reopened.openFile(file);
+    QTRY_VERIFY_WITH_TIMEOUT(!reopened.importInProgress() && reopened.documentState() == loupe::app::DocumentState::TreeReady, 10'000);
+    for (const auto& part : parts) {
+        reopened.selectNode(part, false);
+        QCOMPARE(reopened.activeMaterialId(), aluminium);
+        QCOMPARE(reopened.activeAppearanceColor(), QStringLiteral("#00AA55"));
+    }
+    reopened.selectNodes(parts, parts.at(0), false);
+    QVERIFY(reopened.clearActiveAppearanceColor(occurrence));
+    QVERIFY(!reopened.activeAppearanceOverridden());
 }
 
 void ApplicationControllerTest::autoPartColoursTreatOneSharedFileColourAsNone()

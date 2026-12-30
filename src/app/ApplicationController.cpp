@@ -1699,20 +1699,20 @@ bool ApplicationController::isNodeSelected(const QString& nodeId) const
 
 QStringList ApplicationController::geometryNodesForScope(const QString& scope) const
 {
-    const auto selected = geometryNodesForAction(activeNodeId_);
+    // Everything selected, a sub-assembly standing for the parts in it: not only the part
+    // clicked last (#48).
+    const auto selected = geometryNodesForSelection();
     if (scope != QStringLiteral("definition") || selected.isEmpty()) return selected;
     QStringList result;
-    for (const auto& selectedNode : selected) {
-        const auto definitionId = definitionByNode_.value(selectedNode);
-        if (definitionId.isEmpty()) {
-            result.append(selectedNode);
-            continue;
-        }
-        for (auto it = definitionByNode_.cbegin(); it != definitionByNode_.cend(); ++it) {
-            if (it.value() == definitionId && geometryByNode_.contains(it.key())) result.append(it.key());
-        }
+    QSet<QString> definitions;
+    for (const auto& nodeId : selected) {
+        const auto definitionId = definitionByNode_.value(nodeId);
+        if (definitionId.isEmpty()) result.append(nodeId);
+        else definitions.insert(definitionId);
     }
-    result.removeDuplicates();
+    for (auto it = definitionByNode_.cbegin(); it != definitionByNode_.cend(); ++it) {
+        if (definitions.contains(it.value()) && geometryByNode_.contains(it.key())) result.append(it.key());
+    }
     return result;
 }
 
@@ -1754,22 +1754,31 @@ void ApplicationController::applyAppearanceOverride(const cache::AppearanceOverr
     }
 }
 
-bool ApplicationController::saveAppearanceOverride(const cache::AppearanceOverride& record)
+bool ApplicationController::saveAppearanceOverrides(const QStringList& targets, const QString& scope,
+                                                    const std::function<void(cache::AppearanceOverride&)>& change)
 {
-    if (!overrideStore_ || !pendingSource_ || record.targetId.isEmpty()) return false;
-    const auto key = record.scope + QLatin1Char('|') + record.targetId;
+    if (!overrideStore_ || !pendingSource_ || targets.isEmpty()) return false;
+    QVector<cache::AppearanceOverride> records;
+    records.reserve(targets.size());
+    for (const auto& target : targets) {
+        if (target.isEmpty()) return false;
+        auto record = persistedAppearanceByKey_.value(scope + QLatin1Char('|') + target);
+        record.targetId = target;
+        record.scope = scope;
+        change(record);
+        records.append(record);
+    }
     try {
-        if (record.materialId.isEmpty() && record.color.isEmpty()) {
-            overrideStore_->removeAppearance(*pendingSource_, record.targetId, record.scope);
-            persistedAppearanceByKey_.remove(key);
-        } else {
-            overrideStore_->putAppearance(*pendingSource_, record);
-            persistedAppearanceByKey_.insert(key, record);
-        }
-        return true;
+        overrideStore_->saveAppearances(*pendingSource_, records);
     } catch (const std::exception&) {
         return false;
     }
+    for (const auto& record : std::as_const(records)) {
+        const auto key = scope + QLatin1Char('|') + record.targetId;
+        if (record.materialId.isEmpty() && record.color.isEmpty()) persistedAppearanceByKey_.remove(key);
+        else persistedAppearanceByKey_.insert(key, record);
+    }
+    return true;
 }
 
 void ApplicationController::applyActiveGeometryToMeasurement()
@@ -1825,7 +1834,36 @@ double ApplicationController::activeVolumeMm3() const
 
 QString ApplicationController::activeMaterialId() const
 {
-    return materialByNode_.value(activeNodeId_);
+    // What the selected parts have in common; nothing when they differ.
+    const auto nodes = geometryNodesForSelection();
+    return nodes.isEmpty() || activeMaterialMixed() ? QString{} : materialByNode_.value(nodes.front());
+}
+
+bool ApplicationController::activeMaterialMixed() const
+{
+    const auto nodes = geometryNodesForSelection();
+    return std::any_of(nodes.cbegin(), nodes.cend(), [&](const QString& nodeId) {
+        return materialByNode_.value(nodeId) != materialByNode_.value(nodes.front());
+    });
+}
+
+QStringList ApplicationController::activeAppearanceColors() const
+{
+    auto nodes = geometryNodesForSelection();
+    nodes.sort();
+    QStringList colors;
+    for (const auto& nodeId : std::as_const(nodes)) {
+        const auto color = resolvedAppearanceColor(nodeId, importedColorByNode_.value(nodeId));
+        if (!colors.contains(color, Qt::CaseInsensitive)) colors.append(color);
+        if (colors.size() == 3) break;
+    }
+    return colors;
+}
+
+bool ApplicationController::activeAppearanceOverridden() const
+{
+    const auto nodes = geometryNodesForSelection();
+    return std::any_of(nodes.cbegin(), nodes.cend(), [this](const QString& nodeId) { return appearanceByNode_.contains(nodeId); });
 }
 
 double ApplicationController::estimatedMassKg() const
@@ -1865,13 +1903,7 @@ bool ApplicationController::assignActiveMaterial(const QString& materialId, cons
     const auto targets = appearanceTargetsForScope(scope);
     if (targets.isEmpty()) return false;
     if (!materialId.isEmpty() && !materialLibrary_.find(materialId)) return false;
-    for (const auto& target : targets) {
-        auto override = persistedAppearanceByKey_.value(scope + QLatin1Char('|') + target);
-        override.targetId = target;
-        override.scope = scope;
-        override.materialId = materialId;
-        if (!saveAppearanceOverride(override)) return false;
-    }
+    if (!saveAppearanceOverrides(targets, scope, [&](cache::AppearanceOverride& record) { record.materialId = materialId; })) return false;
     if (materialId.isEmpty()) {
         for (const auto& nodeId : nodes) materialByNode_.remove(nodeId);
     } else {
@@ -1910,13 +1942,7 @@ bool ApplicationController::setActiveAppearanceColor(const QString& color, const
     const auto targets = appearanceTargetsForScope(scope);
     if (!parsed.isValid() || nodes.isEmpty() || targets.isEmpty()) return false;
     const auto normalized = parsed.name(QColor::HexRgb).toUpper();
-    for (const auto& target : targets) {
-        auto override = persistedAppearanceByKey_.value(scope + QLatin1Char('|') + target);
-        override.targetId = target;
-        override.scope = scope;
-        override.color = normalized;
-        if (!saveAppearanceOverride(override)) return false;
-    }
+    if (!saveAppearanceOverrides(targets, scope, [&](cache::AppearanceOverride& record) { record.color = normalized; })) return false;
     for (const auto& nodeId : nodes) appearanceByNode_.insert(nodeId, normalized);
     emit componentPropertiesChanged();
     return true;
@@ -1927,13 +1953,7 @@ bool ApplicationController::clearActiveAppearanceColor(const QString& scope)
     const auto nodes = geometryNodesForScope(scope);
     const auto targets = appearanceTargetsForScope(scope);
     if (nodes.isEmpty() || targets.isEmpty()) return false;
-    for (const auto& target : targets) {
-        auto override = persistedAppearanceByKey_.value(scope + QLatin1Char('|') + target);
-        override.targetId = target;
-        override.scope = scope;
-        override.color.clear();
-        if (!saveAppearanceOverride(override)) return false;
-    }
+    if (!saveAppearanceOverrides(targets, scope, [](cache::AppearanceOverride& record) { record.color.clear(); })) return false;
     for (const auto& nodeId : nodes) appearanceByNode_.remove(nodeId);
     emit componentPropertiesChanged();
     return true;

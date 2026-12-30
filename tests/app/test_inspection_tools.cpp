@@ -49,6 +49,7 @@ private slots:
     void explodeMovesASubAssemblyWithEverythingInIt();
     void explodeHandlesWorkInWorldAxesInsideATurnedSubAssembly();
     void explodeRotationTurnsAboutTheGivenPivot();
+    void explodeTypedTurnsKeepThePivotWhereItIs();
     void explodeMovedCentreStaysPutAsASelectionTurns();
     void explodeEditOnTheAssemblyStartsFromTheAssembly();
     void explodeLayoutSnapshotsRoundTrip();
@@ -512,6 +513,43 @@ void InspectionToolsTest::explodeRotationTurnsAboutTheGivenPivot()
     QVERIFY(closeTo(displayedCentre(explode, QStringLiteral("far")), centre));
     QVERIFY(explode.isMoved(QStringLiteral("far")));
     QVERIFY(qAbs(explode.anglesOf(QStringLiteral("far")).y() - 45.0F) < 0.01F);
+}
+
+void InspectionToolsTest::explodeTypedTurnsKeepThePivotWhereItIs()
+{
+    // Typed angles turned a part about its own centre whatever pivot was picked (#49).
+    loupe::app::tools::ExplodeController explode;
+    buildExplodeFixture(explode);
+    const auto far = QStringLiteral("far");
+    explode.translateBy({far}, {0, 0, 20});
+    const QVector3D corner(101, 1, 21); // a corner of the part, where it is now
+    const auto fixed = explode.assembledPoint(far, corner);
+    explode.setAnglesAbout(far, {0, 0, 37}, corner);
+    QVERIFY(qAbs(explode.anglesOf(far).z() - 37.0F) < 0.01F);
+    QVERIFY2(closeTo(explode.effectiveTransform(far).map(fixed), corner), qPrintable(describe(explode.effectiveTransform(far).map(fixed))));
+    // The angle is from the assembled orientation, not added to the last.
+    explode.setAnglesAbout(far, {0, 0, 10}, corner);
+    QVERIFY(qAbs(explode.anglesOf(far).z() - 10.0F) < 0.01F);
+    QVERIFY(closeTo(explode.effectiveTransform(far).map(fixed), corner));
+    // Without a pivot, about its centre as before.
+    explode.resetAll();
+    explode.setAngles(far, {0, 0, 90});
+    QVERIFY(closeTo(displayedCentre(explode, far), {100, 0, 0}));
+
+    // Turn by: several parts together, unsnapped, as one step to undo.
+    explode.resetAll();
+    const QStringList both{QStringLiteral("left"), QStringLiteral("right")};
+    explode.turnBy(both, {0, 0, 90}, {10, 0, 0}, {});
+    QVERIFY(closeTo(displayedCentre(explode, QStringLiteral("right")), {10, 0, 0}));
+    QVERIFY(closeTo(displayedCentre(explode, QStringLiteral("left")), {10, -20, 0}));
+    explode.undo();
+    QVERIFY(closeTo(displayedCentre(explode, QStringLiteral("left")), {-10, 0, 0}));
+    explode.turnBy({far}, {0, 0, 37}, explode.assembledCentre(far), {});
+    QVERIFY(qAbs(explode.anglesOf(far).z() - 37.0F) < 0.01F);
+    // About the handle's own axes: Z of a frame facing +X is the world's X.
+    explode.resetAll();
+    explode.turnBy({far}, {0, 0, 90}, {100, 0, 5}, loupe::app::tools::ExplodeController::frameForNormal({1, 0, 0}));
+    QVERIFY2(closeTo(displayedCentre(explode, far), {100, 5, 5}), qPrintable(describe(displayedCentre(explode, far))));
 }
 
 void InspectionToolsTest::explodeMovedCentreStaysPutAsASelectionTurns()

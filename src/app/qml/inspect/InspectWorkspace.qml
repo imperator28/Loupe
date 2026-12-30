@@ -173,7 +173,7 @@ Item {
                         Accessible.name: qsTr("Collapse all")
                         enabled: assemblyTree.rows > 0
                         // Keep the top level open: collapsing the root would leave one row.
-                        onClicked: { assemblyTree.collapseRecursively(); assemblyTree.expand(0) }
+                        onClicked: assemblyTree.collapseToTopLevel()
                         ThemedToolTip { theme: root.theme; text: qsTr("Collapse all"); visible: parent.hovered }
                     }
                 }
@@ -242,12 +242,27 @@ Item {
                 }
                 TreeView {
                     id: assemblyTree
+                    objectName: "assemblyTree"
                     model: root.controller ? root.controller.assemblyTree : null
                     clip: true
                     selectionBehavior: TableView.SelectRows
                     palette.text: root.theme.onSurface
                     palette.windowText: root.theme.onSurface
                     columnWidthProvider: function() { return width }
+                    function collapseToTopLevel() {
+                        collapseRecursively()
+                        expand(0)
+                        Qt.callLater(function() { if (rows > 0) positionViewAtRow(0, TableView.AlignTop) })
+                    }
+                    // Fewer rows (a collapsed node, a cleared search, another file) leave the view
+                    // scrolled past its last row, looking empty: TableView does not come back into
+                    // bounds by itself. Only as far as needed, so collapsing a node keeps the place.
+                    function keepInBounds() {
+                        if (moving || dragging) return
+                        forceLayout()
+                        returnToBounds()
+                    }
+                    onRowsChanged: Qt.callLater(keepInBounds)
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     delegate: TreeViewDelegate {
@@ -490,6 +505,10 @@ Item {
                     item.toolRequested.connect(function(tool) {
                         if (tool === "close") {
                             root.taskPanelVisible = false
+                        } else if (tool === "colour") {
+                            contextPanel.chooseColour()
+                        } else if (tool === "material") {
+                            contextPanel.chooseMaterial()
                         } else if (tool !== "properties") {
                             root.showTask(tool)
                         }
@@ -696,6 +715,21 @@ Item {
         }
         ThemedMenuItem { theme: treeContextMenu.theme; text: qsTr("Show all"); onTriggered: root.controller.showAllNodes() }
         ThemedMenuItem { theme: treeContextMenu.theme; text: qsTr("Undo visibility change"); enabled: root.controller && root.controller.canRestoreVisibility; onTriggered: root.controller.restoreVisibility() }
+        ThemedMenuSeparator { theme: treeContextMenu.theme }
+        ThemedMenuItem {
+            theme: treeContextMenu.theme
+            text: root.controller && root.controller.selectedNodeCount > 1
+                  ? qsTr("Set colour of %1 parts…").arg(root.controller.selectedNodeCount) : qsTr("Set colour…")
+            enabled: treeContextMenu.targetNodeId.length > 0
+            onTriggered: contextPanel.chooseColour()
+        }
+        ThemedMenuItem {
+            theme: treeContextMenu.theme
+            text: root.controller && root.controller.selectedNodeCount > 1
+                  ? qsTr("Set material of %1 parts…").arg(root.controller.selectedNodeCount) : qsTr("Set material…")
+            enabled: treeContextMenu.targetNodeId.length > 0
+            onTriggered: contextPanel.chooseMaterial()
+        }
         ThemedMenuSeparator { theme: treeContextMenu.theme; visible: root.exploded }
         ThemedMenuItem {
             theme: treeContextMenu.theme

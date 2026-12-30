@@ -206,14 +206,23 @@ Item {
         const z = sceneMaximum.z - sceneMinimum.z
         return Math.max(0.001, Math.sqrt(x * x + y * y + z * z))
     }
+    // What the section is centred on and travels across: the bounds of the parts not hidden,
+    // where they are displayed; null for the whole assembly. Worked out only while a section is
+    // on, when what is visible (or where it is) changes rather than on every frame.
+    property var sectionBounds: null
+    readonly property vector3d sectionMinimum: sectionBounds ? sectionBounds.minimum : sceneMinimum
+    readonly property vector3d sectionMaximum: sectionBounds ? sectionBounds.maximum : sceneMaximum
+    readonly property vector3d sectionCenter: sectionMinimum.plus(sectionMaximum).times(0.5)
+    // The visible parts' centre, brought onto the cut: hiding a part slides the handle within
+    // the cut, and never moves the cut itself.
     readonly property vector3d sectionAnchor: {
         if (!controller) return sceneCenter
         const normal = effectiveSectionNormal
         const distance = controller.section.effectiveOffset
-                - (normal.x * sceneCenter.x + normal.y * sceneCenter.y + normal.z * sceneCenter.z)
-        return Qt.vector3d(sceneCenter.x + normal.x * distance,
-                           sceneCenter.y + normal.y * distance,
-                           sceneCenter.z + normal.z * distance)
+                - (normal.x * sectionCenter.x + normal.y * sectionCenter.y + normal.z * sectionCenter.z)
+        return Qt.vector3d(sectionCenter.x + normal.x * distance,
+                           sectionCenter.y + normal.y * distance,
+                           sectionCenter.z + normal.z * distance)
     }
     readonly property real sectionWorldPerPixel: {
         if (navigation.projectionMode === "orthographic")
@@ -821,8 +830,11 @@ Item {
         function onChanged() {
             root.refreshExplodeLines()
             seatAxisTimer.restart()
+            if (root.controller && root.controller.section.enabled) sectionBoundsTimer.restart()
         }
     }
+    // The section's handle follows the parts once they come to rest, not every frame.
+    Timer { id: sectionBoundsTimer; interval: 120; repeat: false; onTriggered: root.refreshSectionBounds() }
     Timer { id: seatAxisTimer; interval: 120; repeat: false; onTriggered: root.detectSeatAxes() }
 
     // The explode lines as they stand: dashes sized to the model, so they read the same at
@@ -1251,14 +1263,39 @@ Item {
         return Math.max(range.from, Math.min(range.to, position))
     }
 
+    function refreshSectionBounds() {
+        if (presentationOnly || !controller || !controller.section.enabled) return
+        const visible = []
+        let hidden = false
+        for (let nodeId in boundsByNode) {
+            if (controller.isNodeVisible(nodeId)) visible.push(nodeId)
+            else hidden = true
+        }
+        // Everything shown, or nothing: the whole assembly.
+        const nodeIds = hidden ? visible : []
+        const exploded = explodedBounds(nodeIds)
+        if (exploded || nodeIds.length === 0) {
+            sectionBounds = exploded
+            return
+        }
+        let minimum = boundsByNode[nodeIds[0]].minimum
+        let maximum = boundsByNode[nodeIds[0]].maximum
+        for (const nodeId of nodeIds) {
+            const bounds = boundsByNode[nodeId]
+            minimum = Qt.vector3d(Math.min(minimum.x, bounds.minimum.x), Math.min(minimum.y, bounds.minimum.y), Math.min(minimum.z, bounds.minimum.z))
+            maximum = Qt.vector3d(Math.max(maximum.x, bounds.maximum.x), Math.max(maximum.y, bounds.maximum.y), Math.max(maximum.z, bounds.maximum.z))
+        }
+        sectionBounds = { minimum: minimum, maximum: maximum }
+    }
+
     function calculateSectionOffsetRange() {
         if (!controller || !hasSceneBounds) return { from: -1, to: 1 }
         const normal = effectiveSectionNormal
         let minimum = Number.POSITIVE_INFINITY
         let maximum = Number.NEGATIVE_INFINITY
-        const xs = [sceneMinimum.x, sceneMaximum.x]
-        const ys = [sceneMinimum.y, sceneMaximum.y]
-        const zs = [sceneMinimum.z, sceneMaximum.z]
+        const xs = [sectionMinimum.x, sectionMaximum.x]
+        const ys = [sectionMinimum.y, sectionMaximum.y]
+        const zs = [sectionMinimum.z, sectionMaximum.z]
         for (let x of xs) {
             for (let y of ys) {
                 for (let z of zs) {
@@ -1291,6 +1328,7 @@ Item {
             sceneMinimum = Qt.vector3d(Math.min(sceneMinimum.x, minimum.x), Math.min(sceneMinimum.y, minimum.y), Math.min(sceneMinimum.z, minimum.z))
             sceneMaximum = Qt.vector3d(Math.max(sceneMaximum.x, maximum.x), Math.max(sceneMaximum.y, maximum.y), Math.max(sceneMaximum.z, maximum.z))
         }
+        Qt.callLater(root.refreshSectionBounds)
         // Framed now, before the frame that first shows this geometry: a fit that waited
         // for the stream to pause (it once did, by 120 ms) let the first frames of a model
         // show it at the default camera, zoomed in, before jumping out to the whole of it.
@@ -1331,6 +1369,7 @@ Item {
         sectionSourceDirtyByNode = ({})
         xrayModelBySegment = ({})
         boundsByNode = ({})
+        sectionBounds = null
         meshRevisionBySegment = ({})
         edgeRevisionByNode = ({})
         pendingMeshesByNode = ({})
@@ -1460,13 +1499,15 @@ Item {
         const planeKey = section.usingSelectedPlane ? "selected" : section.axisName
         const shouldCenterAxis = section.enabled && hasSceneBounds && !section.usingSelectedPlane
                 && (!sectionWasEnabled || lastSectionPlaneKey !== planeKey)
+        // Turned on now, or something changed while it was off: before the cut is centred.
+        if (section.enabled && !sectionWasEnabled) refreshSectionBounds()
         sectionWasEnabled = section.enabled
         lastSectionPlaneKey = planeKey
         if (shouldCenterAxis) {
             const normal = section.effectiveNormal
             const baseOffset = section.effectiveOffset - section.position
-            const centeredPosition = normal.x * sceneCenter.x + normal.y * sceneCenter.y
-                    + normal.z * sceneCenter.z - baseOffset
+            const centeredPosition = normal.x * sectionCenter.x + normal.y * sectionCenter.y
+                    + normal.z * sectionCenter.z - baseOffset
             if (Math.abs(section.position - centeredPosition) > 0.000001) {
                 section.position = centeredPosition
                 return
@@ -2063,11 +2104,9 @@ Item {
         return pick
     }
 
-    // Section > Pick face plane: a click on a flat face sections along its plane, and the
-    // face stays lit while the section uses it. A curved face is refused, and the pick goes on.
-    property var sectionPlaneFace: null
-    readonly property bool sectionPlaneFaceShown: sectionPlaneFace !== null && controller !== null && !captureUiHidden
-            && controller.section.enabled && controller.section.usingSelectedPlane
+    // Section > Pick face plane: a click on a flat face sections along its plane. The face is
+    // lit only while choosing it, not after (#54): the panel names it, and a tint left on the
+    // model was in the way of inspecting the cut. A curved face is refused, and the pick goes on.
     readonly property bool sectionPlanePicking: controller !== null && !presentationOnly && controller.section.pickingPlane
     // Another tool is picking through the measurement picker, and shows its hover.
     readonly property bool toolPicking: sectionPlanePicking || pickingPivot
@@ -2079,16 +2118,8 @@ Item {
         } else if (!root.controller.sectionAlongFace(pick.nodeId, pick.entity)) {
             return false
         }
-        root.sectionPlaneFace = { nodeId: pick.nodeId, entityKind: "face", topologyId: pick.topologyId,
-                                  sourceGeometry: pick.sourceGeometry, placementNode: pick.placementNode,
-                                  label: root.controller.section.planeLabel }
-        sectionPlaneFaceHighlight.setTopology(pick.sourceGeometry, pick.topologyId)
         if (!root.measurementActive) showHoverTopology(null)
         return true
-    }
-    function clearSectionPlaneFace() {
-        root.sectionPlaneFace = null
-        sectionPlaneFaceHighlight.clearTopology()
     }
 
     function showHoverTopology(pick) {
@@ -2728,7 +2759,6 @@ Item {
         visible: (!root.presentationOnly || root.faceFrameSelectionEnabled)
                  && ((root.hoverTopology && root.hoverTopology.entityKind === "face")
                  || root.hasAcceptedFaceHighlight
-                 || root.sectionPlaneFaceShown
                  )
         environment: SceneEnvironment {
             backgroundMode: SceneEnvironment.Transparent
@@ -2758,19 +2788,6 @@ Item {
                 horizontalMagnification: navigation.orthographicMagnification
                 verticalMagnification: navigation.orthographicMagnification
             }
-        }
-
-        // The face the section's plane was picked on, lit while the section uses it.
-        MeasurementFaceHighlight {
-            id: sectionPlaneFaceHighlight
-            objectName: "sectionPlaneFaceHighlight"
-            active: root.sectionPlaneFaceShown
-            position: root.placementPosition(root.sectionPlaneFace)
-            rotation: root.placementRotation(root.sectionPlaneFace)
-            fillColor: viewportVisualTheme.sectionBorder
-            boundaryColor: viewportVisualTheme.sectionBorder
-            fillAlpha: 0.22
-            boundaryWidth: 3
         }
 
         MeasurementFaceHighlight {
@@ -3479,6 +3496,19 @@ Item {
             onTriggered: root.animateExplodeReset()
         }
         ThemedMenuSeparator { theme: componentContextMenu.theme }
+        ThemedMenuItem {
+            theme: componentContextMenu.theme
+            text: root.selectionActionText(qsTr("Set colour…"), qsTr("Set colour of %1 parts…"))
+            enabled: root.controller && root.controller.activeNodeId.length > 0
+            onTriggered: root.toolRequested("colour")
+        }
+        ThemedMenuItem {
+            theme: componentContextMenu.theme
+            text: root.selectionActionText(qsTr("Set material…"), qsTr("Set material of %1 parts…"))
+            enabled: root.controller && root.controller.activeNodeId.length > 0
+            onTriggered: root.toolRequested("material")
+        }
+        ThemedMenuSeparator { theme: componentContextMenu.theme }
         ThemedMenuItem { theme: componentContextMenu.theme; text: qsTr("Properties"); enabled: root.controller && root.controller.activeNodeId.length > 0; onTriggered: root.toolRequested("properties") }
     }
 
@@ -3701,7 +3731,10 @@ Item {
         function onViewNormalToFaceRequested() {
             if (root.visible && root.contextActionsEnabled && root.componentContextActionsEnabled) root.viewNormalToFace()
         }
-        function onVisibilityChanged() { root.applyPresentation() }
+        function onVisibilityChanged() {
+            root.applyPresentation()
+            Qt.callLater(root.refreshSectionBounds)
+        }
         function onComponentPropertiesChanged() { root.applyAppearance() }
         function onActiveNodeIdChanged() { root.applyRenderMode() }
     }
@@ -3729,10 +3762,6 @@ Item {
     Connections {
         target: root.controller ? root.controller.section : null
         function onChanged() {
-            // The lit face goes when the section stops using its plane (an axis, another plane).
-            if (root.sectionPlaneFace && (!root.controller.section.usingSelectedPlane
-                    || root.controller.section.planeLabel !== root.sectionPlaneFace.label))
-                root.clearSectionPlaneFace()
             root.applySection()
         }
         function onPickingPlaneChanged() {

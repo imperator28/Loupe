@@ -38,7 +38,22 @@ ElevatedPanel {
             theme: root.theme
             text: !controller || controller.selectedNodeCount === 0 ? qsTr("Document properties")
                   : controller.selectedNodeCount === 1 ? qsTr("Component properties") : qsTr("Selection properties")
-            detail: controller && controller.selectedNodeCount > 1 ? qsTr("%1 bodies").arg(controller.selectedNodeCount) : ""
+        }
+        // What the values below are of, and what a change to them applies to.
+        Label {
+            objectName: "selectionName"
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: {
+                if (!controller || controller.activeNodeId === "" || controller.selectedNodeCount === 0) return ""
+                const name = controller.nodeDisplayName(controller.activeNodeId)
+                const others = controller.selectedNodeCount - 1
+                if (others === 0) return name
+                if (name.length === 0) return qsTr("%1 selected").arg(others + 1)
+                return others === 1 ? qsTr("%1 + 1 other").arg(name) : qsTr("%1 + %2 others").arg(name).arg(others)
+            }
+            elide: Text.ElideRight
+            color: root.foreground
         }
         Label {
             visible: controller && controller.activeNodeId !== ""
@@ -73,7 +88,11 @@ ElevatedPanel {
             textRole: "text"
             valueRole: "value"
             model: controller ? controller.materials.materials : []
-            currentIndex: root.materialIndex(controller ? controller.activeMaterialId : "")
+            readonly property bool mixed: controller !== null && controller !== undefined && controller.activeMaterialMixed === true
+            // No entry when the parts differ, so picking any one, "none" included, is a change.
+            currentIndex: mixed ? -1 : root.materialIndex(controller ? controller.activeMaterialId : "")
+            displayText: mixed ? qsTr("Mixed") : currentText
+            objectName: "materialSelector"
             delegate: ItemDelegate {
                 required property var modelData
                 width: materialSelector.width
@@ -120,11 +139,28 @@ ElevatedPanel {
                 Layout.minimumWidth: 42
                 Layout.minimumHeight: 32
                 text: ""
+                readonly property bool mixed: controller !== null && controller !== undefined && controller.activeAppearanceMixed === true
+                Accessible.name: mixed ? qsTr("Body color, mixed") : qsTr("Body color")
                 background: Rectangle {
                     radius: 3
                     color: controller && controller.activeResolvedAppearanceColor.length > 0
                            ? controller.activeResolvedAppearanceColor : root.theme.neutralBody
                     border.color: root.theme.border
+                    // Split between the selected parts' colours when they differ.
+                    Row {
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        visible: appearanceSwatch.mixed
+                        Repeater {
+                            model: appearanceSwatch.mixed ? controller.activeAppearanceColors : []
+                            delegate: Rectangle {
+                                required property string modelData
+                                width: parent.width / Math.max(1, controller.activeAppearanceColors.length)
+                                height: parent.height
+                                color: modelData.length > 0 ? modelData : root.theme.neutralBody
+                            }
+                        }
+                    }
                 }
                 onClicked: appearanceDialog.open()
                 ThemedToolTip {
@@ -136,7 +172,7 @@ ElevatedPanel {
             ThemedButton {
                 theme: root.theme
                 text: qsTr("Clear")
-                enabled: controller && controller.activeAppearanceColor !== ""
+                enabled: controller && controller.activeAppearanceOverridden
                 onClicked: controller.clearActiveAppearanceColor(assignmentScope.currentValue)
             }
         }
@@ -308,6 +344,13 @@ ElevatedPanel {
             }
         }
         Item { Layout.fillHeight: true }
+    }
+
+    // The right-click menus' Set colour… and Set material….
+    function chooseColour() { appearanceDialog.open() }
+    function chooseMaterial() {
+        materialSelector.forceActiveFocus()
+        materialSelector.popup.open()
     }
 
     readonly property var openTiming: controller ? controller.openTiming : ({})

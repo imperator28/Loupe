@@ -112,6 +112,13 @@ public:
     Q_INVOKABLE void translateBy(const QStringList& nodeIds, const QVector3D& delta);
     Q_INVOKABLE void setOffset(const QString& nodeId, const QVector3D& offset);
     Q_INVOKABLE void setAngles(const QString& nodeId, const QVector3D& degrees);
+    // The same, about a point of the node's instead of its centre: `pivot` is where that point
+    // is displayed now, and it stays there.
+    Q_INVOKABLE void setAnglesAbout(const QString& nodeId, const QVector3D& degrees, const QVector3D& pivot);
+    // Turn these nodes together by exact angles about the axes of `frame` (the handle's) through
+    // `pivot`, as dragging its rings would, unsnapped and as one step to undo.
+    Q_INVOKABLE void turnBy(const QStringList& nodeIds, const QVector3D& degrees, const QVector3D& pivot,
+                            const QQuaternion& frame);
     Q_INVOKABLE void resetNode(const QString& nodeId);
     Q_INVOKABLE void resetAll();
 

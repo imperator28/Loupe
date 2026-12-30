@@ -608,14 +608,32 @@ void ExplodeController::setOffset(const QString& nodeId, const QVector3D& offset
 
 void ExplodeController::setAngles(const QString& nodeId, const QVector3D& degrees)
 {
-    showLayoutForEditing(EditFrom::Assembly);
+    setAnglesAbout(nodeId, degrees, movedCentre({nodeId}));
+}
+
+void ExplodeController::setAnglesAbout(const QString& nodeId, const QVector3D& degrees, const QVector3D& pivot)
+{
     if (!hasNode(nodeId)) return;
+    showLayoutForEditing(EditFrom::Assembly);
     if (interacting()) commitInteraction();
     const auto before = state_;
-    const auto centre = assembledCentre(nodeId);
-    const auto moved = effectiveTransform(nodeId).map(centre);
-    setPlacement(nodeId, aboutPoint(moved, QQuaternion::fromEulerAngles(degrees), centre));
+    const auto assembled = effectiveTransform(nodeId).inverted().map(pivot);
+    setPlacement(nodeId, aboutPoint(pivot, QQuaternion::fromEulerAngles(degrees), assembled));
     applyEdit(before, {nodeId});
+}
+
+void ExplodeController::turnBy(const QStringList& nodeIds, const QVector3D& degrees, const QVector3D& pivot,
+                               const QQuaternion& frame)
+{
+    const auto turn = frame * QQuaternion::fromEulerAngles(degrees) * frame.conjugated();
+    QVector3D axis;
+    float angle{};
+    turn.getAxisAndAngle(&axis, &angle);
+    if (axis.lengthSquared() <= 0.0F || qFuzzyIsNull(angle)) return;
+    beginInteraction(nodeIds);
+    if (interaction_ != Interaction::Handle) return;
+    previewRotation(axis, static_cast<double>(angle), pivot);
+    commitInteraction();
 }
 
 void ExplodeController::resetNode(const QString& nodeId)

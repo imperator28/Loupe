@@ -19,6 +19,8 @@ public:
     void put(const SourceIdentity& source, const UnitOverride& override);
     [[nodiscard]] std::optional<UnitOverride> get(const SourceIdentity& source) const;
     void putAppearance(const SourceIdentity& source, const AppearanceOverride& override);
+    // Stores these all or, on an error, none; one with no material and no colour is removed.
+    void saveAppearances(const SourceIdentity& source, const QVector<AppearanceOverride>& overrides);
     [[nodiscard]] QVector<AppearanceOverride> appearances(const SourceIdentity& source) const;
     void removeAppearance(const SourceIdentity& source, const QString& targetId, const QString& scope);
 

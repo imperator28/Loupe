@@ -74,6 +74,22 @@ void OverrideStore::putAppearance(const SourceIdentity& source, const Appearance
     if (!query.exec()) throw std::runtime_error("Unable to write appearance override");
 }
 
+void OverrideStore::saveAppearances(const SourceIdentity& source, const QVector<AppearanceOverride>& overrides)
+{
+    auto database = QSqlDatabase::database(connectionName_);
+    if (!database.transaction()) throw std::runtime_error("Unable to write appearance overrides");
+    try {
+        for (const auto& override : overrides) {
+            if (override.materialId.isEmpty() && override.color.isEmpty()) removeAppearance(source, override.targetId, override.scope);
+            else putAppearance(source, override);
+        }
+        if (!database.commit()) throw std::runtime_error("Unable to write appearance overrides");
+    } catch (...) {
+        database.rollback();
+        throw;
+    }
+}
+
 QVector<AppearanceOverride> OverrideStore::appearances(const SourceIdentity& source) const
 {
     QVector<AppearanceOverride> result;

@@ -12,6 +12,7 @@
 #include <QVector3D>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -67,6 +68,13 @@ class ApplicationController : public QObject {
     Q_PROPERTY(QString activeMaterialId READ activeMaterialId NOTIFY componentPropertiesChanged)
     Q_PROPERTY(QString activeAppearanceColor READ activeAppearanceColor NOTIFY componentPropertiesChanged)
     Q_PROPERTY(QString activeResolvedAppearanceColor READ activeResolvedAppearanceColor NOTIFY componentPropertiesChanged)
+    // The selected parts' materials, or the colours they are drawn in, are not all the same.
+    Q_PROPERTY(bool activeMaterialMixed READ activeMaterialMixed NOTIFY componentPropertiesChanged)
+    Q_PROPERTY(bool activeAppearanceMixed READ activeAppearanceMixed NOTIFY componentPropertiesChanged)
+    // Those colours, each once: at most the three a swatch has room for; "" is uncoloured.
+    Q_PROPERTY(QStringList activeAppearanceColors READ activeAppearanceColors NOTIFY componentPropertiesChanged)
+    // Some selected part has a colour of the user's, for Clear to take away.
+    Q_PROPERTY(bool activeAppearanceOverridden READ activeAppearanceOverridden NOTIFY componentPropertiesChanged)
     Q_PROPERTY(bool cacheHit READ cacheHit NOTIFY cacheHitChanged)
     Q_PROPERTY(double modelExtentMm READ modelExtentMm NOTIFY modelExtentChanged)
     Q_PROPERTY(ViewerPresentation viewerPresentation READ viewerPresentation NOTIFY viewerPresentationChanged)
@@ -156,6 +164,10 @@ public:
     [[nodiscard]] QString activeMaterialId() const;
     [[nodiscard]] QString activeAppearanceColor() const;
     [[nodiscard]] QString activeResolvedAppearanceColor() const;
+    [[nodiscard]] bool activeMaterialMixed() const;
+    [[nodiscard]] bool activeAppearanceMixed() const { return activeAppearanceColors().size() > 1; }
+    [[nodiscard]] QStringList activeAppearanceColors() const;
+    [[nodiscard]] bool activeAppearanceOverridden() const;
     [[nodiscard]] bool cacheHit() const noexcept { return cacheHit_; }
     [[nodiscard]] double modelExtentMm() const noexcept { return modelExtentMm_; }
     [[nodiscard]] ViewerPresentation viewerPresentation() const noexcept { return viewerPresentation_; }
@@ -389,7 +401,9 @@ private:
     [[nodiscard]] QStringList appearanceTargetsForScope(const QString& scope) const;
     void loadAppearanceOverrides();
     void applyAppearanceOverride(const cache::AppearanceOverride& record);
-    [[nodiscard]] bool saveAppearanceOverride(const cache::AppearanceOverride& record);
+    // Gives every target its new record, in one write: all of them, or on an error none.
+    [[nodiscard]] bool saveAppearanceOverrides(const QStringList& targets, const QString& scope,
+                                               const std::function<void(cache::AppearanceOverride&)>& change);
     void resetImportProgress();
     void setImportProgress(const QString& stage, double fraction);
     void appendCachedMesh(const QString& nodeId, const QString& segmentKey, const QString& sourceColor, const QByteArray& payload);

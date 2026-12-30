@@ -3,6 +3,7 @@
 #include "app/drawing/DrawingWorkspaceController.h"
 #include "app/export/ExportWorkspaceController.h"
 #include "app/models/AssemblyTreeModel.h"
+#include "app/models/VisibilityModel.h"
 #include "app/models/ThemePreference.h"
 #include "app/platform/FileAssociation.h"
 #include "app/platform/UpdateController.h"
@@ -118,6 +119,7 @@ private slots:
     void drawingWorkspaceQueuesOnePartAtSeveralViews();
     void inspectTreeRevealCallsIntoTheModelWithoutAQmlError();
     void inspectTreeTakesModifierClicksAndShiftRanges();
+    void inspectTreeStaysWithinItsRowsWhenTheyShrink();
     void drawingPreviewBuildsDrawablePathsFromProjectedGeometry();
     void drawingPreviewOrientationAndScaleSurviveTheScreenTransform();
     void drawingPreviewZoomKeepsThePointUnderTheCursorFixed();
@@ -610,6 +612,37 @@ void QmlSmokeTest::sectionViewActivatesWithRenderedMesh()
     QVERIFY(section->flipped());
     direction = viewport->property("viewDirection").value<QVector3D>();
     QVERIFY((direction - normal).length() < 1e-3F);
+
+    // The handle is centred on the parts still shown (#56). A second cube, 20 along X and Y.
+    const QByteArray farCube = QByteArrayLiteral(
+        "{\"vertices\":[19,19,-1,21,19,-1,21,21,-1,19,21,-1,19,19,1,21,19,1,21,21,1,19,21,1],"
+        "\"indices\":[0,2,1,0,3,2,4,5,6,4,6,7,0,1,5,0,5,4,1,2,6,1,6,5,2,3,7,2,7,6,3,0,4,3,4,7]}");
+    QVERIFY(QMetaObject::invokeMethod(&controller, "meshReady",
+                                      Q_ARG(QString, QStringLiteral("far")),
+                                      Q_ARG(QString, QStringLiteral("farSegment")),
+                                      Q_ARG(QString, QStringLiteral("#67d5c0")),
+                                      Q_ARG(QByteArray, farCube)));
+    const auto anchor = [&] { return viewport->property("sectionAnchor").value<QVector3D>(); };
+    const auto shown = [&] { return viewport->property("sectionCenter").value<QVector3D>(); };
+    QTRY_VERIFY_WITH_TIMEOUT((shown() - QVector3D(10, 10, 0)).length() < 1e-3F, 3000);
+    const auto axis = section->effectiveNormal();
+    const auto cut = section->effectiveOffset();
+    // Hiding a part slides the handle within the cut, and leaves the cut alone.
+    auto* visibility = controller.findChild<loupe::app::models::VisibilityModel*>();
+    QVERIFY(visibility != nullptr);
+    visibility->setNodes({QStringLiteral("node"), QStringLiteral("far")});
+    visibility->hide(QStringLiteral("node"));
+    QTRY_VERIFY_WITH_TIMEOUT((shown() - QVector3D(20, 20, 0)).length() < 1e-3F, 3000);
+    QCOMPARE(section->effectiveOffset(), cut);
+    QVERIFY(std::abs(QVector3D::dotProduct(anchor(), axis) - static_cast<float>(cut)) < 1e-3F);
+    // Turned on again, the cut goes through what is shown.
+    section->setEnabled(false);
+    section->setAxisName(QStringLiteral("X"));
+    section->setEnabled(true);
+    QTRY_VERIFY_WITH_TIMEOUT((anchor() - QVector3D(20, 20, 0)).length() < 1e-3F, 3000);
+    controller.showAllNodes();
+    QTRY_VERIFY_WITH_TIMEOUT((shown() - QVector3D(10, 10, 0)).length() < 1e-3F, 3000);
+    QVERIFY(std::abs(anchor().x() - 20.0F) < 1e-3F);
 }
 
 void QmlSmokeTest::viewportDrawsAFacingFaceInItsPickedColour()
@@ -1025,6 +1058,37 @@ void QmlSmokeTest::explodedViewHandlesMoveAndTurnTheSelection()
              qPrintable(QStringLiteral("%1 %2 %3").arg(pivotAt.x()).arg(pivotAt.y()).arg(pivotAt.z())));
     explode.translateBy({QStringLiteral("b")}, {0, 0, 7});
     QTRY_VERIFY_WITH_TIMEOUT((viewport->property("handleCentre").value<QVector3D>() - (pivotAt + QVector3D(0, 0, 7))).length() < 1e-2F, 3000);
+    // Typed in the panel, a turn is about the picked point too: it stays put, the plate goes round.
+    {
+        QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+        std::unique_ptr<QObject> panelTheme(themeComponent.create());
+        QQmlComponent panelComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_INSPECT_QML_DIR) + QStringLiteral("/ExplodePanel.qml")));
+        std::unique_ptr<QObject> panel(panelComponent.createWithInitialProperties({
+            {QStringLiteral("theme"), QVariant::fromValue(panelTheme.get())},
+            {QStringLiteral("taskController"), QVariant::fromValue(controller.explodeControllerObject())},
+            {QStringLiteral("documentController"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+            {QStringLiteral("viewport"), QVariant::fromValue(viewport)}}));
+        QVERIFY2(panel != nullptr, qPrintable(panelComponent.errorString()));
+        auto* panelItem = qobject_cast<QQuickItem*>(panel.get());
+        const auto pivotNow = viewport->property("handleCentre").value<QVector3D>();
+        const auto centreBefore = explode.movedCentre({QStringLiteral("b")});
+        const auto anglesBefore = explode.anglesOf(QStringLiteral("b"));
+        auto* turnZ = findItemByObjectName(panelItem, QStringLiteral("explodeTurnByField2"));
+        QVERIFY(turnZ != nullptr);
+        turnZ->setProperty("text", QStringLiteral("90"));
+        auto* turnButton = findItemByObjectName(panelItem, QStringLiteral("explodeTurnByButton"));
+        QVERIFY(turnButton != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(turnButton, "clicked"));
+        const auto arm = centreBefore - pivotNow;
+        QVERIFY(arm.length() > 1.0F);
+        QVERIFY((explode.movedCentre({QStringLiteral("b")}) - (pivotNow + QVector3D(-arm.y(), arm.x(), arm.z()))).length() < 1e-2F);
+        QTRY_VERIFY_WITH_TIMEOUT((viewport->property("handleCentre").value<QVector3D>() - pivotNow).length() < 1e-2F, 3000);
+        auto* angleZ = findItemByObjectName(panelItem, QStringLiteral("explodeAngleField2"));
+        angleZ->setProperty("text", QString::number(anglesBefore.z()));
+        QVERIFY(QMetaObject::invokeMethod(angleZ, "editingFinished"));
+        QVERIFY((explode.movedCentre({QStringLiteral("b")}) - centreBefore).length() < 1e-2F);
+        QTRY_VERIFY_WITH_TIMEOUT((viewport->property("handleCentre").value<QVector3D>() - pivotNow).length() < 1e-2F, 3000);
+    }
     // Lined up with the picked face: the plate faces +Z, so the handle's Z is the face normal.
     viewport->setProperty("handleAlignToFace", true);
     const auto frame = viewport->property("handleFrame").value<QQuaternion>();
@@ -2079,6 +2143,67 @@ void capturingMessageHandler(QtMsgType type, const QMessageLogContext& context, 
 }
 
 } // namespace
+
+void QmlSmokeTest::inspectTreeStaysWithinItsRowsWhenTheyShrink()
+{
+    loupe::app::ApplicationController controller;
+    auto* treeModel = qobject_cast<loupe::app::models::AssemblyTreeModel*>(
+        controller.property("assemblyTree").value<QObject*>());
+    QVERIFY(treeModel != nullptr);
+    // Two sub-assemblies of 60 parts, far more than fit.
+    std::vector<loupe::app::models::AssemblyTreeModel::SnapshotNode> nodes{{QStringLiteral("root"), {}, QStringLiteral("assembly"), QStringLiteral("Housing"), 1}};
+    for (const auto& sub : {QStringLiteral("s1"), QStringLiteral("s2")}) {
+        nodes.push_back({sub, QStringLiteral("root"), QStringLiteral("assembly"), sub, 1});
+        for (int part = 0; part < 60; ++part) {
+            const auto id = sub + QStringLiteral("p%1").arg(part);
+            nodes.push_back({id, sub, QStringLiteral("part"), id, 1});
+        }
+    }
+    treeModel->replaceSnapshot(nodes);
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QVERIFY(theme != nullptr);
+    QQmlComponent workspaceComponent(&engine, QUrl::fromLocalFile(
+        QStringLiteral(LOUPE_INSPECT_QML_DIR) + QStringLiteral("/InspectWorkspace.qml")));
+    QVERIFY2(workspaceComponent.isReady(), qPrintable(workspaceComponent.errorString()));
+    std::unique_ptr<QObject> workspaceObject(workspaceComponent.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())},
+        {QStringLiteral("width"), 900},
+        {QStringLiteral("height"), 600},
+    }));
+    QVERIFY2(workspaceObject != nullptr, qPrintable(workspaceComponent.errorString()));
+    auto* workspace = qobject_cast<QQuickItem*>(workspaceObject.get());
+    QQuickWindow window;
+    window.resize(900, 600);
+    workspace->setParentItem(window.contentItem());
+    window.show();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    auto* tree = findItemByObjectName(window.contentItem(), QStringLiteral("assemblyTree"));
+    QVERIFY(tree != nullptr);
+    const auto number = [&](const char* name) { return tree->property(name).toReal(); };
+    const auto scrollToEnd = [&] {
+        QMetaObject::invokeMethod(tree, "expandRecursively");
+        QTRY_COMPARE_WITH_TIMEOUT(tree->property("rows").toInt(), 123, 3000);
+        QTest::qWait(50);
+        tree->setProperty("contentY", number("originY") + number("contentHeight") - tree->height());
+        QTest::qWait(50);
+        QVERIFY(number("contentY") > number("originY") + 1000);
+    };
+
+    scrollToEnd();
+    QVERIFY(QMetaObject::invokeMethod(tree, "collapseToTopLevel"));
+    QTRY_COMPARE_WITH_TIMEOUT(tree->property("rows").toInt(), 3, 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(std::abs(number("contentY") - number("originY")) < 0.5, 3000);
+
+    // One node collapsed by its chevron: back only as far as the last row.
+    scrollToEnd();
+    QVERIFY(QMetaObject::invokeMethod(tree, "collapse", Q_ARG(int, 62)));
+    QTRY_COMPARE_WITH_TIMEOUT(tree->property("rows").toInt(), 63, 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(std::abs(number("contentY") - (number("originY") + number("contentHeight") - tree->height())) < 1.0, 3000);
+    QVERIFY(number("contentY") > number("originY") + 100);
+}
 
 void QmlSmokeTest::inspectTreeTakesModifierClicksAndShiftRanges()
 {

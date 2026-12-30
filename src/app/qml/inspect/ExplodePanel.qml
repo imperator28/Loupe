@@ -93,21 +93,38 @@ Rectangle {
         const value = Number(text)
         if (!taskController || selectedNodeId.length === 0 || !Number.isFinite(value)) return
         const angles = selectedAngles
-        taskController.setAngles(selectedNodeId, Qt.vector3d(axis === 0 ? value : angles.x,
-                                                             axis === 1 ? value : angles.y,
-                                                             axis === 2 ? value : angles.z))
+        const typed = Qt.vector3d(axis === 0 ? value : angles.x, axis === 1 ? value : angles.y, axis === 2 ? value : angles.z)
+        if (hasPivot) taskController.setAnglesAbout(selectedNodeId, typed, viewport.handleCentre)
+        else taskController.setAngles(selectedNodeId, typed)
+    }
+
+    // A pivot picked in the view, which typed turns are about as the handle's rings are.
+    readonly property bool hasPivot: viewport !== null && viewport.handlePivot !== null && viewport.handlePivot !== undefined
+
+    // The X, Y and Z typed into a row of three fields; empty is 0.
+    function typedVector(fields) {
+        const values = []
+        for (let axis = 0; axis < 3; ++axis) {
+            const field = fields.itemAt(axis)
+            const value = field && field.text.length > 0 ? Number(field.text) : 0
+            values.push(Number.isFinite(value) ? value : 0)
+        }
+        return Qt.vector3d(values[0], values[1], values[2])
+    }
+
+    // Turns the selection by the angles typed into "Turn by", about the handle's own axes
+    // through its pivot: what dragging its rings does, to an exact angle.
+    function applyTurnBy() {
+        if (!taskController || selectedNodeIds.length === 0) return
+        const pivot = viewport ? viewport.handleCentre : taskController.movedCentre(selectedNodeIds)
+        const frame = viewport ? viewport.handleFrame : Qt.quaternion(1, 0, 0, 0)
+        taskController.turnBy(selectedNodeIds, typedVector(turnByFields), pivot, frame)
     }
 
     // Moves the selection by the X, Y and Z typed into "Move by" (mm; empty is 0).
     function applyMoveBy() {
         if (!taskController || selectedNodeIds.length === 0) return
-        const values = []
-        for (let axis = 0; axis < 3; ++axis) {
-            const field = moveByFields.itemAt(axis)
-            const value = field && field.text.length > 0 ? Number(field.text) : 0
-            values.push(Number.isFinite(value) ? value : 0)
-        }
-        taskController.translateBy(selectedNodeIds, Qt.vector3d(values[0], values[1], values[2]))
+        taskController.translateBy(selectedNodeIds, typedVector(moveByFields))
     }
 
     implicitWidth: 340
@@ -507,6 +524,46 @@ Rectangle {
                     text: qsTr("Move")
                     onClicked: root.applyMoveBy()
                 }
+            }
+
+            // An exact turn from how the selection is now, about the handle's axes and pivot.
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: root.theme.spacing1
+                enabled: root.selectedNodeIds.length > 0
+                Label { text: qsTr("Turn by"); color: root.foreground; Layout.preferredWidth: 62 }
+                Repeater {
+                    id: turnByFields
+                    model: 3
+                    delegate: ThemedTextField {
+                        required property int index
+                        theme: root.theme
+                        objectName: "explodeTurnByField" + index
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 52
+                        horizontalAlignment: Text.AlignRight
+                        placeholderText: ["X", "Y", "Z"][index]
+                        validator: DoubleValidator { notation: DoubleValidator.StandardNotation }
+                        onAccepted: root.applyTurnBy()
+                    }
+                }
+                ThemedButton {
+                    theme: root.theme
+                    objectName: "explodeTurnByButton"
+                    text: qsTr("Turn")
+                    onClicked: root.applyTurnBy()
+                }
+            }
+            Label {
+                objectName: "explodeTurnReference"
+                Layout.fillWidth: true
+                visible: root.selectedNodeIds.length > 0
+                wrapMode: Text.WordWrap
+                color: root.subduedForeground
+                font.pixelSize: root.theme.fontCaption
+                text: (root.hasPivot ? qsTr("Turns are about the picked point.") : qsTr("Turns are about the centre of the selection."))
+                      + (root.hasPivot && root.viewport.handleAlignToFace
+                         ? " " + qsTr("Turn by follows the handle's axes; Turn (°) the model's.") : "")
             }
 
             // Where the handle sits and turns about.

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Exploded STEP export**: a part moved or left out in one copy of a sub-assembly no longer
+  changes the other copies (#50).
+- **Material and colour apply to everything selected**, not only the part clicked last. The
+  panel names the selection and shows Mixed where parts differ, and the right-click menus have
+  Set colour… and Set material… (#48).
+- **Typed turns use the picked pivot**, and Turn by turns the whole selection by an exact angle
+  about the handle's axes (#49).
+- **Section**: the handle centres on the parts still shown (#56), a picked face no longer stays
+  tinted (#54), and Flip is a button (#55).
+- **Assembly tree**: Collapse all goes back to the first row, and the tree never rests scrolled
+  past its last one (#52).
+
 ## v0.1.6
 
 Faster opening, a reworked Measure tool that picks the axes of round features, sections

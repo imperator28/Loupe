@@ -94,7 +94,7 @@ Rectangle {
             }
         }
         // A face's plane: the button asks for a face in the view, which previews its plane
-        // under the pointer; the face picked is named here, and stays lit in the view.
+        // under the pointer; the face picked is named here.
         ThemedButton {
             id: pickPlaneButton
             objectName: "sectionPickFacePlane"
@@ -197,7 +197,21 @@ Rectangle {
                 onValueModified: root.taskController.position = value
             }
         }
-        ThemedSwitch { theme: root.theme; text: qsTr("Flip section"); checked: root.taskController && root.taskController.flipped; onToggled: root.taskController.flipped = checked }
+        // Keeps the other half, with the camera left where it is (View opposite side turns it too).
+        ThemedButton {
+            id: flipButton
+            objectName: "sectionFlipButton"
+            theme: root.theme
+            Layout.fillWidth: true
+            text: qsTr("Flip")
+            Accessible.name: qsTr("Flip section")
+            onClicked: if (root.taskController) root.taskController.flipped = !root.taskController.flipped
+            ThemedToolTip {
+                theme: root.theme
+                text: qsTr("Keep the other side of the cut")
+                visible: flipButton.hovered
+            }
+        }
         ThemedSwitch {
             theme: root.theme
             text: qsTr("Cap cut faces")
