@@ -2312,6 +2312,14 @@ void QmlSmokeTest::inspectTreeRenamesAndDragsRows()
     QVERIFY(drag(QStringLiteral("sub"), QStringLiteral("p4"), 0.8, QString{}));
     QCOMPARE(children("sub"), QStringLiteral("p2,p3,p4,p1"));
     QVERIFY(findItemByObjectName(window.contentItem(), QStringLiteral("treeEditedRow"))->isVisible());
+    // The datum is asked for from the View menu, not the toolbar.
+    QVERIFY(findItemByObjectName(window.contentItem(), QStringLiteral("dock-measure")) != nullptr);
+    QVERIFY(findItemByObjectName(window.contentItem(), QStringLiteral("dock-datum")) == nullptr);
+    controller.requestDatum();
+    QCOMPARE(object->property("activeTask").toString(), QStringLiteral("datum"));
+    QVERIFY(object->property("taskPanelVisible").toBool());
+    controller.requestDatum();
+    QVERIFY(!object->property("taskPanelVisible").toBool());
 
     // A closed branch stays closed when the tree changes.
     auto* tree = findItemByObjectName(window.contentItem(), QStringLiteral("assemblyTree"));
@@ -2413,11 +2421,21 @@ void QmlSmokeTest::theDatumIsPickedOnAFaceAndTyped()
     QVERIFY(!origin.isNull());
     QVERIFY(std::abs(QVector3D::dotProduct(origin, QVector3D(0, -0.6F, 0.8F))) < 1e-2F);
     QVERIFY(controller.selectedNodeIds().isEmpty());
+    // An edit of the tree keeps the model on screen; another file takes it away.
+    const auto models = [&] {
+        QQmlExpression count(qmlContext(viewport), viewport, QStringLiteral("Object.keys(modelByNode).length"));
+        return count.evaluate().toInt();
+    };
+    QCOMPARE(models(), 1);
+    emit controller.treeEdited();
+    QCOMPARE(models(), 1);
     // Closing the panel ends a pick that is still on.
     QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumPickX")), "clicked"));
     QVERIFY(viewport->property("pickingPivot").toBool());
     viewport->setProperty("datumToolActive", false);
     QVERIFY(!viewport->property("pickingPivot").toBool());
+    emit controller.snapshotChanged();
+    QCOMPARE(models(), 0);
 }
 
 void QmlSmokeTest::inspectTreeTakesModifierClicksAndShiftRanges()

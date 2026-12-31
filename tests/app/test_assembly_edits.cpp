@@ -409,6 +409,12 @@ void AssemblyEditsTest::typedAnglesReadBack()
         editor.setDatumAngles(angles.x(), angles.y(), angles.z());
         QVERIFY((editor.datumAngles() - angles).length() < 1e-3F);
     }
+    // Y up to Z up: the axes turn one way, the model the other.
+    editor.clearDatum();
+    editor.turnDatum(QStringLiteral("x"), -90.0);
+    QCOMPARE(editor.datumZ(), QVector3D(0, 1, 0));
+    QCOMPARE(editor.datumAngles(), QVector3D(-90, 0, 0));
+    QCOMPARE(editor.modelAngles(), QVector3D(90, 0, 0));
     // Four quarter turns are none.
     editor.setDatumAngles(0.0, 0.0, 0.0);
     for (int turn = 0; turn < 4; ++turn) editor.turnDatum(QStringLiteral("x"), 90.0);

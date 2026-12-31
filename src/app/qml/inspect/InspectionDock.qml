@@ -7,7 +7,7 @@ import Loupe.App
 // The Inspect toolbar: a compact bar floating at the foot of the viewport, each tool a
 // small line icon over a short label, in two groups split by a rule:
 //   on the model -- Fit, and Isolate, Hide, Transparent acting on the selection, at once;
-//   tool windows -- Section, Explode, Measure, Datum, Views, Capture, each opening its window,
+//   tool windows -- Section, Explode, Measure, Views, Capture, each opening its window,
 //                   lit while that window is open.
 // When the viewport is too narrow for the labels, the buttons drop to icons, each named in
 // its tooltip, so the dock never runs past the viewport onto the side panels.
@@ -21,8 +21,6 @@ ElevatedPanel {
     property bool measureBlocked: false
     // The whole selection is transparent: the button stays lit and turns it opaque again.
     property bool selectionTransparent: false
-    // Exports get another origin or axes (#46): the button stays lit while they do.
-    property bool datumSet: false
     // The tool whose window is open, or "".
     property string openTool: ""
     // The width the dock may take; past it, the buttons drop their labels.
@@ -39,7 +37,6 @@ ElevatedPanel {
         { key: "explode", icon: "toolbarExplode", label: qsTr("Explode"), active: exploded || openTool === "explode" },
         { key: "measure", icon: "toolbarMeasure", label: qsTr("Measure"), active: openTool === "measure", disabled: measureBlocked,
           hint: qsTr("Measuring works on the assembled model: switch the exploded view to Assembled to measure.") },
-        { key: "datum", icon: "toolbarDatum", label: qsTr("Datum"), active: datumSet || openTool === "datum" },
         { key: "views", icon: "toolbarViews", label: qsTr("Views"), active: openTool === "views" },
         { key: "capture", icon: "toolbarCapture", label: qsTr("Capture"), active: openTool === "capture" }
     ]

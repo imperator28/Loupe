@@ -379,6 +379,13 @@ ApplicationWindow {
                 }
             }
             Inspect.ThemedMenuItem {
+                objectName: "datumMenuItem"
+                theme: appTheme
+                text: qsTr("Datum…")
+                enabled: root.controller.documentState !== AppState.Empty && root.workspaceIndex === 0
+                onTriggered: root.controller.requestDatum()
+            }
+            Inspect.ThemedMenuItem {
                 theme: appTheme
                 text: root.controller.visibilityRevision >= 0 && root.controller.selectedNodeCount >= 0
                       && root.controller.isSelectionTransparent() ? qsTr("Make Selection Opaque") : qsTr("Make Selection Transparent")

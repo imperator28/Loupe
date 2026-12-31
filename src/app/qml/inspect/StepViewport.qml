@@ -1399,7 +1399,6 @@ Item {
 
     function clearMeshes() {
         sectionApplyTimer.stop()
-        clearSectionPlaneFace()
         sectionApplyQueue = []
         sectionApplyRequest = null
         sectionBusyCount = 0

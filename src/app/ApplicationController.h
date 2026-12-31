@@ -278,6 +278,8 @@ public:
     Q_INVOKABLE void viewNormalToFace();
     // File > Export Exploded Assembly. The Inspect workspace answers: it knows the view a
     // drawing should be seen from.
+    // Opens the Datum tool window in the Inspect workspace, or closes it.
+    Q_INVOKABLE void requestDatum();
     Q_INVOKABLE void requestExplodedExport();
     Q_INVOKABLE void replayGeometry();
     // Which payload a viewport is being handed. Bumped only when a segment's geometry
@@ -387,6 +389,7 @@ signals:
     void assemblyExportChanged();
     void assemblyExportProgressChanged();
     void viewNormalToFaceRequested();
+    void datumRequested();
     void explodedExportRequested();
     void viewerPresentationChanged();
     void visibilityChanged();

@@ -29,9 +29,11 @@ class AssemblyEditor final : public QObject {
     Q_PROPERTY(QVector3D datumX READ datumX NOTIFY changed)
     Q_PROPERTY(QVector3D datumY READ datumY NOTIFY changed)
     Q_PROPERTY(QVector3D datumZ READ datumZ NOTIFY changed)
-    // How the model moves: its shift, and its turn as degrees about X, then Y, then Z.
-    Q_PROPERTY(QVector3D datumShift READ datumShift NOTIFY changed)
+    // How the datum's axes are turned from the file's, in degrees about X, then Y, then Z.
     Q_PROPERTY(QVector3D datumAngles READ datumAngles NOTIFY changed)
+    // How the exported model moves: turned by these angles, the same way, then shifted.
+    Q_PROPERTY(QVector3D modelAngles READ modelAngles NOTIFY changed)
+    Q_PROPERTY(QVector3D datumShift READ datumShift NOTIFY changed)
     // Coordinates are read in the new datum instead of the file's.
     Q_PROPERTY(bool readInDatum READ readInDatum WRITE setReadInDatum NOTIFY changed)
 
@@ -97,6 +99,7 @@ public:
     [[nodiscard]] QVector3D datumZ() const;
     [[nodiscard]] QVector3D datumShift() const;
     [[nodiscard]] QVector3D datumAngles() const;
+    [[nodiscard]] QVector3D modelAngles() const;
     [[nodiscard]] bool readInDatum() const noexcept { return readInDatum_ && datumSet(); }
     void setReadInDatum(bool read);
     Q_INVOKABLE void setDatumOrigin(double x, double y, double z);

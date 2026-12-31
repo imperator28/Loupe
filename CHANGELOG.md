@@ -7,7 +7,7 @@
   Loupe and is written to STEP files and used for exported file names. The file's own name stays
   on hover and in Properties, with Revert name. File > Export / Import Part Names… renames many
   at once from a spreadsheet (#46).
-- **Datum**: a new tool window (D) sets the origin and axes of exported STEP and STL files, picked
+- **Datum**: View > Datum… (D) sets the origin and axes of exported STEP and STL files, picked
   on the model (a corner, an edge's middle, a hole's centre or axis, a face) or typed, with a
   one-click Y up → Z up. It moves the geometry, or adds a named set of axes and leaves the
   geometry alone, and measurements can be read from it before exporting (#46).

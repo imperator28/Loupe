@@ -190,7 +190,7 @@ Rectangle {
                 ThemedToolTip { theme: root.theme; text: qsTr("Turn X and Y a quarter turn about Z"); visible: parent.hovered }
             }
         }
-        Hint { text: qsTr("Or type how the model turns, in degrees about X, then Y, then Z:") }
+        Hint { text: qsTr("Or type how the axes turn, in degrees about X, then Y, then Z:") }
         AxisFields {
             fieldName: "datumAngleField"
             suffix: qsTr("Turn about")
@@ -220,12 +220,12 @@ Rectangle {
                 if (root.taskController.datumMode === "axes")
                     return qsTr("Geometry stays where it is; STEP files get a named set of axes here.")
                 const shift = root.taskController.datumShift
-                const turn = root.taskController.datumAngles
+                const turn = root.taskController.modelAngles
                 const parts = []
                 for (let axis = 0; axis < 3; ++axis) parts.push(root.lengthText(root.component3(shift, axis)))
                 const moves = qsTr("Model moves by X %1, Y %2, Z %3 %4").arg(parts[0]).arg(parts[1]).arg(parts[2]).arg(root.unit)
                 return turn.length() < 1e-4 ? moves
-                    : qsTr("%1, after turning %2°, %3°, %4°").arg(moves).arg(root.formatted(turn.x, 2))
+                    : qsTr("%1, after turning %2° about X, %3° about Y, %4° about Z").arg(moves).arg(root.formatted(turn.x, 2))
                           .arg(root.formatted(turn.y, 2)).arg(root.formatted(turn.z, 2))
             }
         }

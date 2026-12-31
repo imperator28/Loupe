@@ -357,12 +357,10 @@ QVector3D AssemblyEditor::datumY() const { return toVector3D(datum().yAxis()); }
 QVector3D AssemblyEditor::datumZ() const { return toVector3D(datum().zAxis); }
 QVector3D AssemblyEditor::datumShift() const { return toVector3D(datum().pointFromFile({0.0, 0.0, 0.0})); }
 
-QVector3D AssemblyEditor::datumAngles() const
+// The turn about X, then Y, then Z that takes the axes to x, y and z: R = Rz Ry Rx has them
+// as its columns.
+static QVector3D anglesTo(const Vector& x, const Vector& y, const Vector& z)
 {
-    // R = Rz Ry Rx with the datum's axes as its columns.
-    const auto x = datum().xAxis;
-    const auto y = datum().yAxis();
-    const auto z = datum().zAxis;
     const auto pitch = std::asin(std::clamp(-x[2], -1.0, 1.0));
     double roll = 0.0;
     double yaw = 0.0;
@@ -377,6 +375,15 @@ QVector3D AssemblyEditor::datumAngles() const
         return static_cast<float>(value == 0.0 ? 0.0 : value);
     };
     return {degrees(roll), degrees(pitch), degrees(yaw)};
+}
+
+QVector3D AssemblyEditor::datumAngles() const { return anglesTo(datum().xAxis, datum().yAxis(), datum().zAxis); }
+
+QVector3D AssemblyEditor::modelAngles() const
+{
+    // The other way round from the axes.
+    const auto& at = datum();
+    return anglesTo(at.directionFromFile({1.0, 0.0, 0.0}), at.directionFromFile({0.0, 1.0, 0.0}), at.directionFromFile({0.0, 0.0, 1.0}));
 }
 
 void AssemblyEditor::setReadInDatum(const bool read)

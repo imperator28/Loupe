@@ -788,6 +788,11 @@ void ApplicationController::viewNormalToFace()
     emit viewNormalToFaceRequested();
 }
 
+void ApplicationController::requestDatum()
+{
+    emit datumRequested();
+}
+
 void ApplicationController::requestExplodedExport()
 {
     emit explodedExportRequested();

@@ -242,6 +242,7 @@ Item {
 
     Connections {
         target: root.controller
+        function onDatumRequested() { root.showTask("datum") }
         function onExplodedExportRequested() { root.chooseExplodedExport() }
         function onSnapshotChanged() {
             root.activeTask = ""
@@ -969,7 +970,6 @@ Item {
                 openTool: root.taskPanelVisible ? root.activeTask : ""
                 viewerPresentation: root.controller ? root.controller.viewerPresentation : AppState.Full
                 exploded: root.exploded
-                datumSet: root.editor !== null && root.editor.datumSet
                 measureBlocked: root.explodedShowing
                 selectionTransparent: root.selectionTransparent
                 theme: root.theme
@@ -979,7 +979,7 @@ Item {
                         root.controller.toggleIsolateActiveNode()
                     } else if (tool === "hide") root.controller.hideActiveNode()
                     else if (tool === "transparent") root.controller.toggleTransparentSelection()
-                    else if (tool === "section" || tool === "measure" || tool === "capture" || tool === "explode" || tool === "datum" || tool === "views") root.showTask(tool)
+                    else if (tool === "section" || tool === "measure" || tool === "capture" || tool === "explode" || tool === "views") root.showTask(tool)
                 }
             }
         }
