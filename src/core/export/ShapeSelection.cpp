@@ -1,11 +1,14 @@
 #include "core/export/ShapeSelection.h"
 
 #include <BRepBuilderAPI_Transform.hxx>
+#include <BRep_Builder.hxx>
 #include <TDF_Label.hxx>
 #include <TDF_Tool.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopoDS_Compound.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include <gp_Pnt.hxx>
@@ -38,6 +41,20 @@ const domain::AssemblyNode& selectedNode(const import::ImportResult& imported,
 
 TopoDS_Shape localShape(const import::ImportResult& imported, const domain::AssemblyNode& node)
 {
+    if (imported.snapshot.rearranged && (node.kind == domain::NodeKind::Subassembly || node.kind == domain::NodeKind::Root)) {
+        TopoDS_Compound compound;
+        BRep_Builder builder;
+        builder.MakeCompound(compound);
+        const auto toLocal = transformOf(node).Inverted();
+        for (const auto& child : imported.snapshot.nodes) {
+            if (child.kind == domain::NodeKind::Definition || !child.parentId || *child.parentId != node.id) continue;
+            const auto shape = localShape(imported, child);
+            // Set, not added to: like a placement in the file, it replaces the part's own.
+            if (!shape.IsNull()) builder.Add(compound, shape.Moved(TopLoc_Location(toLocal.Multiplied(transformOf(child)))));
+        }
+        if (compound.NbChildren() == 0) throw std::runtime_error("the sub-assembly has no parts in it");
+        return compound;
+    }
     const auto shapes = XCAFDoc_DocumentTool::ShapeTool(imported.native->document->Main());
     TDF_Label label = labelFor(imported, node);
     if (XCAFDoc_ShapeTool::IsComponent(label)) XCAFDoc_ShapeTool::GetReferredShape(label, label);
@@ -53,12 +70,27 @@ TopoDS_Shape localShape(const import::ImportResult& imported, const domain::Asse
 
 TopoDS_Shape placedInAssembly(const TopoDS_Shape& shape, const domain::AssemblyNode& node)
 {
+    return BRepBuilderAPI_Transform(shape, transformOf(node), true).Shape();
+}
+
+gp_Trsf transformOf(const domain::AssemblyNode& node)
+{
     const auto& columns = node.placement.columnMajor;
     gp_Trsf transform;
     transform.SetValues(columns[0], columns[4], columns[8], columns[12],
                         columns[1], columns[5], columns[9], columns[13],
                         columns[2], columns[6], columns[10], columns[14]);
-    return BRepBuilderAPI_Transform(shape, transform, true).Shape();
+    return transform;
+}
+
+domain::Transform placementOf(const gp_Trsf& transform)
+{
+    domain::Transform placement;
+    for (int row = 0; row < 3; ++row)
+        for (int column = 0; column < 4; ++column)
+            placement.columnMajor[static_cast<std::size_t>(column * 4 + row)] = transform.Value(row + 1, column + 1);
+    placement.columnMajor[15] = 1.0;
+    return placement;
 }
 
 double nativeUnitRebase(const import::ImportResult& imported)

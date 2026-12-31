@@ -171,6 +171,8 @@ void visit(const TDF_Label& label, const std::optional<std::string>& parentId, c
         const bool root = !component && !parentId;
         const auto id = ids.make(entry, root ? "root" : "subassembly", parentId);
         result.snapshot.nodes.push_back({id, root ? NodeKind::Root : NodeKind::Subassembly, displayName(label, referred, "assembly"), entry, parentId, std::nullopt, transformFor(location)});
+        result.snapshot.nodes.back().assemblyDefinition = labelEntry(referred);
+        result.snapshot.nodes.back().definitionName = displayName(referred, referred, "");
         if (root) result.snapshot.rootIds.push_back(id);
         NCollection_Sequence<TDF_Label> components;
         XCAFDoc_ShapeTool::GetComponents(referred, components);
@@ -187,6 +189,7 @@ void visit(const TDF_Label& label, const std::optional<std::string>& parentId, c
     result.snapshot.nodes.push_back({id, component ? NodeKind::Occurrence : NodeKind::Body,
                                      displayName(label, definition, component ? "occurrence" : "body"), entry, parentId, definitionId,
                                      transformFor(location)});
+    result.snapshot.nodes.back().definitionName = displayName(definition, definition, "");
     if (!parentId) result.snapshot.rootIds.push_back(id);
     if (component) ++result.occurrenceCount;
     const auto wholeShape = XCAFDoc_ShapeTool::GetShape(definition);

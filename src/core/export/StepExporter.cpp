@@ -7,7 +7,9 @@
 #include <IFSelect_ReturnStatus.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <TCollection_AsciiString.hxx>
+#include <TCollection_ExtendedString.hxx>
 #include <TDF_Tool.hxx>
+#include <TDataStd_Name.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopoDS_Shape.hxx>
 #include <XCAFApp_Application.hxx>
@@ -45,15 +47,10 @@ public:
     // `source` is the node's shape in the opened document, `target` its copy in the new one.
     void paint(const domain::AssemblyNode& node, const TopoDS_Shape& source, const TopoDS_Shape& target)
     {
-        TDF_Label label;
-        TDF_Tool::Label(source_->GetData(), node.hierarchyPath.c_str(), label);
-        if (label.IsNull()) return;
-        TDF_Label definition = label;
-        if (XCAFDoc_ShapeTool::IsComponent(label)) XCAFDoc_ShapeTool::GetReferredShape(label, definition);
         const auto known = children_.find(node.id);
         const auto children = known == children_.end() ? std::vector<const domain::AssemblyNode*>{} : known->second;
 
-        if (XCAFDoc_ShapeTool::IsAssembly(definition)) {
+        if (node.kind == domain::NodeKind::Subassembly || node.kind == domain::NodeKind::Root) {
             // An assembly's shape holds one shape per component, in the order the tree has them.
             TopoDS_Iterator from(source);
             TopoDS_Iterator to(target);
@@ -66,6 +63,11 @@ public:
             return;
         }
 
+        TDF_Label label;
+        TDF_Tool::Label(source_->GetData(), node.hierarchyPath.c_str(), label);
+        if (label.IsNull()) return;
+        TDF_Label definition = label;
+        if (XCAFDoc_ShapeTool::IsComponent(label)) XCAFDoc_ShapeTool::GetReferredShape(label, definition);
         if (const auto color = detail::overrideFor(overrides_, node.id)) {
             detail::paint(label_, target, *color, shapes_, colors_);
             return;
@@ -143,6 +145,9 @@ ExportResult StepExporter::write(const import::ImportResult& imported, const Out
     XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", document);
     const auto shapes = XCAFDoc_DocumentTool::ShapeTool(document->Main());
     const auto label = shapes->AddShape(shape, false);
+    // The part's name, or the one it was given in Loupe: without one the file says "SOLID".
+    const auto& name = node.definitionName.empty() ? node.name : node.definitionName;
+    TDataStd_Name::Set(label, TCollection_ExtendedString(name.c_str(), true));
     ShapePainter(imported, colors, document, label).paint(node, source, XCAFDoc_ShapeTool::GetShape(label));
     const bool inches = output.stepOutputUnit() == StepOutputUnit::Inch;
     XCAFDoc_DocumentTool::SetLengthUnit(
@@ -152,6 +157,7 @@ ExportResult StepExporter::write(const import::ImportResult& imported, const Out
     std::filesystem::create_directories(final.parent_path());
     detail::AtomicExportFile partial(final);
     STEPCAFControl_Writer writer;
+    writer.SetNameMode(true);
     writer.SetColorMode(true);
     DESTEP_Parameters parameters;
     parameters.WriteUnit = inches ? UnitsMethods_LengthUnit_Inch : UnitsMethods_LengthUnit_Millimeter;

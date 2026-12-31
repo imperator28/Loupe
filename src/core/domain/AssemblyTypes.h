@@ -65,6 +65,12 @@ struct AssemblyNode {
     // Absent when the definition stands alone. `definitionId` stays the file's own, for
     // instancing and for what is saved by it.
     std::optional<std::string> partId;
+    // For a sub-assembly: which assembly definition of the file it is a copy of. Not in
+    // `definitionId`, which is about parts.
+    std::optional<std::string> assemblyDefinition;
+    // The name of the part or sub-assembly this is a copy of, where that is not `name`: the
+    // file can name each placement by itself.
+    std::string definitionName;
 };
 
 struct AssemblySnapshot {
@@ -73,6 +79,9 @@ struct AssemblySnapshot {
     LoadStage stage{};
     std::vector<std::string> rootIds;
     std::vector<AssemblyNode> nodes;
+    // The tree is no longer the file's: an assembly holds what `nodes` says, not what its
+    // definition in the document does.
+    bool rearranged{false};
     std::vector<Warning> warnings;
 };
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/export/AssemblyStructure.h"
 #include "core/export/ShapeColors.h"
 #include "core/import/StepImporter.h"
 #include "core/units/UnitPolicy.h"
@@ -40,6 +41,8 @@ struct AssemblyExportRequest {
     // The colours set in Loupe, for a STEP file: they replace the file's own on those parts and
     // solids, and everything else keeps what the file gave it.
     ColorOverrides colors;
+    // Names, tree and origin as the user has them.
+    AssemblyStructure structure;
     // For the drawings: the direction the view is seen from, and the drawing's up.
     gp_Dir viewDirection{0.0, 0.0, 1.0};
     gp_Dir upDirection{0.0, 1.0, 0.0};
