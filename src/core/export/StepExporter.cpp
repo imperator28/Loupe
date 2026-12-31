@@ -1,5 +1,6 @@
 #include "core/export/StepExporter.h"
 #include "core/export/AtomicExportFile.h"
+#include "core/export/DatumAxes.h"
 #include "core/export/ShapeSelection.h"
 
 #include <DESTEP_Parameters.hxx>
@@ -129,7 +130,7 @@ private:
 } // namespace
 
 ExportResult StepExporter::write(const import::ImportResult& imported, const OutputRow& output,
-                                 const ColorOverrides& colors) const
+                                 const ColorOverrides& colors, const AssemblyStructure& structure) const
 {
     if (output.format() != Format::Step) throw std::invalid_argument("STEP exporter requires a STEP output row");
     if (!imported.native || imported.native->document.IsNull()) throw std::runtime_error("import has no native XCAF document");
@@ -161,9 +162,10 @@ ExportResult StepExporter::write(const import::ImportResult& imported, const Out
     writer.SetColorMode(true);
     DESTEP_Parameters parameters;
     parameters.WriteUnit = inches ? UnitsMethods_LengthUnit_Inch : UnitsMethods_LengthUnit_Millimeter;
-    if (!writer.Perform(document, partial.partial().string().c_str(), parameters)) {
-        throw std::runtime_error("STEP writer failed");
-    }
+    if (!writer.Transfer(document, parameters)) throw std::runtime_error("STEP writer could not translate the part");
+    if (structure.datumMode == AssemblyStructure::DatumMode::AxisPlacement && output.coordinates() == Coordinates::Assembly)
+        detail::addDatumAxes(writer, structure, inches ? units::LengthUnit::Inch : units::LengthUnit::Millimeter);
+    if (writer.Write(partial.partial().string().c_str()) != IFSelect_RetDone) throw std::runtime_error("STEP writer failed");
     partial.finalize();
     return {true, 1, false, inches ? units::LengthUnit::Inch : units::LengthUnit::Millimeter};
 }

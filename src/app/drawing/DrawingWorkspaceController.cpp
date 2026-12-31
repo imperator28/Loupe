@@ -10,6 +10,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <utility>
 #include <array>
 #include <cmath>
 
@@ -125,8 +126,35 @@ void DrawingWorkspaceController::replaceSnapshot(const QString& snapshotJson)
     emit queueChanged();
 }
 
+void DrawingWorkspaceController::updateSnapshot(const QString& snapshotJson)
+{
+    if (locked()) {
+        pendingSnapshot_ = snapshotJson;
+        return;
+    }
+    if (!picker_.replaceSnapshot(snapshotJson)) {
+        reset();
+        return;
+    }
+    queue_.removeIf([this](const QueuedDrawing& drawing) { return !picker_.contains(drawing.nodeId); });
+    if (indexOfDrawing(selectedDrawingId_) < 0) selectedDrawingId_.clear();
+    if (!picker_.contains(candidate_.nodeId)) candidate_.nodeId.clear();
+    refreshPlan();
+    refreshCandidate();
+    emit componentsChanged();
+    emit queueChanged();
+}
+
+void DrawingWorkspaceController::applyPendingSnapshot()
+{
+    if (pendingSnapshot_.isEmpty()) return;
+    const auto snapshot = std::exchange(pendingSnapshot_, {});
+    updateSnapshot(snapshot);
+}
+
 void DrawingWorkspaceController::reset()
 {
+    pendingSnapshot_.clear();
     picker_.clear();
     queue_.clear();
     selectedDrawingId_.clear();
@@ -665,6 +693,7 @@ void DrawingWorkspaceController::handleDrawingCompleted(const int succeededCount
         : tr("%1 written, %2 failed").arg(succeededCount).arg(failedCount);
     emit planChanged();
     emit exportStateChanged();
+    applyPendingSnapshot();
 }
 
 void DrawingWorkspaceController::handleDrawingFailed(const QString& message)
@@ -677,6 +706,7 @@ void DrawingWorkspaceController::handleDrawingFailed(const QString& message)
     exportSummary_ = message;
     emit planChanged();
     emit exportStateChanged();
+    applyPendingSnapshot();
 }
 
 void DrawingWorkspaceController::handleDrawingCanceled()

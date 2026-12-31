@@ -210,6 +210,7 @@ void ProtocolTest::explodedAssemblyExportRoundTrips()
     command.placements.append({QStringLiteral("cover"), {0.0, 0.0, 0.7071067811865476, 0.7071067811865476}, {0.0, 0.0, 50.0}});
     command.viewDirection = {0.0, -1.0, 0.0};
     command.upDirection = {0.0, 0.0, 1.0};
+    command.structure = {{QStringLiteral("instanceNames"), QJsonObject{{QStringLiteral("cover"), QStringLiteral("Lid")}}}};
     const auto decoded = std::get<loupe::protocol::ExportAssembly>(
         loupe::protocol::decodeCommand(loupe::protocol::encode(loupe::protocol::Command{command})));
     QCOMPARE(decoded.format, QStringLiteral("stl"));
@@ -220,6 +221,7 @@ void ProtocolTest::explodedAssemblyExportRoundTrips()
     QCOMPARE(decoded.placements.front().translation[2], 50.0);
     QCOMPARE(decoded.viewDirection[1], -1.0);
     QCOMPARE(decoded.upDirection[2], 1.0);
+    QCOMPARE(decoded.structure, command.structure);
     QCOMPARE(decoded.colors.size(), 1);
     QCOMPARE(decoded.colors.front().nodeId, QStringLiteral("cover"));
     QCOMPARE(decoded.colors.front().color, QStringLiteral("#12AB34"));
@@ -231,6 +233,7 @@ void ProtocolTest::explodedAssemblyExportRoundTrips()
     QCOMPARE(plain.format, QStringLiteral("step"));
     QVERIFY(plain.placements.isEmpty());
     QVERIFY(plain.colors.isEmpty());
+    QVERIFY(plain.structure.isEmpty());
 
     // Anything else is refused.
     const auto refuses = [](const QByteArray& extra) {
@@ -246,6 +249,7 @@ void ProtocolTest::explodedAssemblyExportRoundTrips()
     };
     QVERIFY(refuses(QByteArrayLiteral("\"colors\":{\"a\":\"red\"}")));
     QVERIFY(refuses(QByteArrayLiteral("\"colors\":[\"#112233\"]")));
+    QVERIFY(refuses(QByteArrayLiteral("\"structure\":[]")));
     QVERIFY(refuses(QByteArrayLiteral("\"format\":\"obj\"")));
     QVERIFY(refuses(QByteArrayLiteral("\"placements\":[{\"nodeId\":\"a\",\"rotation\":[0,0,0,0],\"translation\":[0,0,0]}]")));
     QVERIFY(refuses(QByteArrayLiteral("\"placements\":[{\"nodeId\":\"a\",\"rotation\":[0,0,0,1],\"translation\":[0,0]}]")));

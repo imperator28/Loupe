@@ -133,6 +133,7 @@ QByteArray encode(const Command& command)
             for (const auto& [nodeId, color] : value.colors) colors.insert(nodeId, color);
             const auto vector = [](const std::array<double, 3>& values) { return QJsonArray{values[0], values[1], values[2]}; };
             return serialize({{QStringLiteral("type"), QStringLiteral("exportAssembly")},
+                              {QStringLiteral("structure"), value.structure},
                               {QStringLiteral("requestId"), static_cast<qint64>(value.requestId)},
                               {QStringLiteral("destination"), value.destination},
                               {QStringLiteral("excludedNodeIds"), QJsonArray::fromStringList(value.excludedNodeIds)},
@@ -261,6 +262,10 @@ Command decodeCommand(const QByteArray& bytes)
                     fail("Protocol assembly export colors invalid");
                 command.colors.append({entry.key(), entry.value().toString()});
             }
+        }
+        if (object.contains(QStringLiteral("structure"))) {
+            if (!object.value(QStringLiteral("structure")).isObject()) fail("Protocol assembly export structure invalid");
+            command.structure = object.value(QStringLiteral("structure")).toObject();
         }
         for (const auto& [key, target] : {std::pair{QStringLiteral("viewDirection"), &command.viewDirection},
                                           std::pair{QStringLiteral("upDirection"), &command.upDirection}}) {

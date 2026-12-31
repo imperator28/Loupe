@@ -2,6 +2,7 @@
 
 #include "app/tools/MeasureGeometry.h"
 
+#include <QMatrix4x4>
 #include <QObject>
 #include <QString>
 #include <QVariantList>
@@ -73,6 +74,9 @@ public:
     explicit MeasurementController(QObject* parent = nullptr);
 
     void setEffectiveUnit(const QString& unit);
+    // Coordinates, ΔX/ΔY/ΔZ and bounds are read in this frame instead of the file's (#46):
+    // where the file's coordinates go in it. The identity reads the file's.
+    void setReadingFrame(const QMatrix4x4& fromFile);
     void setMode(MeasurementMode mode);
     void setSelectedGeometry(double surfaceAreaMm2, double volumeMm3, const QVector3D& boundsMm);
     void setSelectedTopology(double longestEdgeMm, double circularRadiusMm, int planarFaceCount);
@@ -163,6 +167,13 @@ private:
     [[nodiscard]] double lengthDivisor() const;
     [[nodiscard]] QString describePick(const MeasureEntity& entity) const;
 
+    [[nodiscard]] QString coordinates(const QVector3D& pointMm) const;
+    // The bounds along the reading frame's axes. Known only where those are the file's own,
+    // turned by quarters; otherwise they stay along the file's, and it says so.
+    [[nodiscard]] QVector3D readBounds() const;
+    [[nodiscard]] bool boundsFollowFrame() const;
+
+    QMatrix4x4 readingFrame_;
     QString effectiveUnit_{QStringLiteral("mm")};
     MeasurementMode mode_{MeasurementMode::PointToPoint};
     double surfaceAreaMm2_{};

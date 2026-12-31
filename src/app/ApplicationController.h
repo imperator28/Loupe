@@ -17,6 +17,7 @@
 #include <optional>
 
 #include "app/tools/CaptureController.h"
+#include "app/edit/AssemblyEditor.h"
 #include "app/models/AssemblyTreeModel.h"
 #include "app/models/MaterialLibraryModel.h"
 #include "app/models/RemainingTimeEstimator.h"
@@ -59,6 +60,11 @@ class ApplicationController : public QObject {
     Q_PROPERTY(DocumentState documentState READ documentState NOTIFY documentStateChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorMessageChanged)
     Q_PROPERTY(QString snapshotJson READ snapshotJson NOTIFY snapshotChanged)
+    // Names, tree and datum as the user has them (#46, #47); the tree above shows them.
+    Q_PROPERTY(QObject* assemblyEditor READ assemblyEditorObject CONSTANT)
+    // The last change to the tree, a name, the datum, a material or a colour, whichever it was.
+    Q_PROPERTY(bool canUndoEdit READ canUndoEdit NOTIFY editHistoryChanged)
+    Q_PROPERTY(bool canRedoEdit READ canRedoEdit NOTIFY editHistoryChanged)
     Q_PROPERTY(QObject* assemblyTree READ assemblyTreeModelObject CONSTANT)
     Q_PROPERTY(QObject* materials READ materialLibraryObject CONSTANT)
     Q_PROPERTY(double activeSurfaceAreaMm2 READ activeSurfaceAreaMm2 NOTIFY componentPropertiesChanged)
@@ -158,6 +164,10 @@ public:
     [[nodiscard]] const QString& snapshotJson() const noexcept { return snapshotJson_; }
     [[nodiscard]] models::AssemblyTreeModel* assemblyTreeModel() noexcept { return &assemblyTreeModel_; }
     [[nodiscard]] QObject* assemblyTreeModelObject() noexcept { return &assemblyTreeModel_; }
+    [[nodiscard]] QObject* assemblyEditorObject() noexcept { return &assemblyEditor_; }
+    [[nodiscard]] edit::AssemblyEditor& assemblyEditor() noexcept { return assemblyEditor_; }
+    [[nodiscard]] bool canUndoEdit() const noexcept { return canUndoAppearance() || assemblyEditor_.canUndo(); }
+    [[nodiscard]] bool canRedoEdit() const noexcept { return canRedoAppearance() || assemblyEditor_.canRedo(); }
     [[nodiscard]] QObject* materialLibraryObject() noexcept { return &materialLibrary_; }
     [[nodiscard]] double activeSurfaceAreaMm2() const;
     [[nodiscard]] double activeVolumeMm3() const;
@@ -324,6 +334,8 @@ public:
     Q_INVOKABLE bool clearActiveAppearanceColor(const QString& scope);
     Q_INVOKABLE bool undoAppearance();
     Q_INVOKABLE bool redoAppearance();
+    Q_INVOKABLE bool undoEdit();
+    Q_INVOKABLE bool redoEdit();
     Q_INVOKABLE QString resolvedAppearanceColor(const QString& nodeId, const QString& sourceColor) const;
     // A new arrangement of the same palette.
     Q_INVOKABLE void shufflePartColors();
@@ -364,6 +376,9 @@ signals:
     void documentStateChanged();
     void errorMessageChanged();
     void snapshotChanged();
+    // The same file with another tree or other names; selection, visibility and views stay.
+    void treeEdited();
+    void editHistoryChanged();
     void componentPropertiesChanged();
     void cacheHitChanged();
     void modelExtentChanged();
@@ -400,6 +415,11 @@ private:
     void useWorkerProcess(std::unique_ptr<QProcess> process);
     void setErrorMessage(const QString& errorMessage);
     void applySnapshotToTree(const QByteArray& snapshot);
+    // The tree, names and quantities in a snapshot, and nothing of what the user has set.
+    void applyTree(const QJsonObject& document, bool rearranged);
+    // A file's snapshot has come: shown with the edits kept for it.
+    void openSnapshot(const QByteArray& snapshot);
+    void showEditedTree();
     void applyActiveGeometryToMeasurement();
     void setSelection(const QStringList& nodeIds, const QString& activeNodeId);
     [[nodiscard]] QStringList geometryNodesForAction(const QString& nodeId) const;
@@ -414,7 +434,7 @@ private:
         QHash<QString, QString> materials;   // by node; empty where it had none
         QHash<QString, QString> colors;
     };
-    struct AppearanceStep final { AppearanceState before; AppearanceState after; };
+    struct AppearanceStep final { AppearanceState before; AppearanceState after; quint64 stamp{}; };
     // Sets one property of the selection's appearance, stored and shown, as one undoable step.
     [[nodiscard]] bool changeAppearance(const QString& scope, const std::function<void(cache::AppearanceOverride&)>& changeRecord,
                                         const std::function<void(AppearanceState&, const QString& nodeId)>& changeNode);
@@ -570,6 +590,7 @@ private:
     tools::MeasurementController measurementController_{this};
     tools::SectionController sectionController_{this};
     tools::ExplodeController explodeController_{this};
+    edit::AssemblyEditor assemblyEditor_{this};
     models::SavedViews savedViews_{this};
     // Opening time, from the moment the file is opened: first geometry on screen, every
     // part shown, every part fully detailed (ms; -1 until reached).

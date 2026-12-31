@@ -26,6 +26,11 @@ OverrideStore::OverrideStore(const QString& databasePath)
                                    "PRIMARY KEY(source_hash, source_size, source_mtime, target_id, scope))"))) {
         throw std::runtime_error("Unable to initialize appearance database");
     }
+    if (!query.exec(QStringLiteral("CREATE TABLE IF NOT EXISTS assembly_edits ("
+                                   "source_hash TEXT NOT NULL, source_size INTEGER NOT NULL, source_mtime INTEGER NOT NULL, "
+                                   "edits TEXT NOT NULL, PRIMARY KEY(source_hash, source_size, source_mtime))"))) {
+        throw std::runtime_error("Unable to initialize assembly edits database");
+    }
 }
 
 OverrideStore::~OverrideStore()
@@ -99,6 +104,25 @@ QVector<AppearanceOverride> OverrideStore::appearances(const SourceIdentity& sou
     if (!query.exec()) return result;
     while (query.next()) result.append({query.value(0).toString(), query.value(1).toString(), query.value(2).toString(), query.value(3).toString()});
     return result;
+}
+
+void OverrideStore::putEdits(const SourceIdentity& source, const QByteArray& edits)
+{
+    QSqlQuery query(QSqlDatabase::database(connectionName_));
+    query.prepare(edits.isEmpty()
+        ? QStringLiteral("DELETE FROM assembly_edits WHERE source_hash = ? AND source_size = ? AND source_mtime = ?")
+        : QStringLiteral("INSERT OR REPLACE INTO assembly_edits (source_hash, source_size, source_mtime, edits) VALUES (?, ?, ?, ?)"));
+    query.addBindValue(source.hash); query.addBindValue(source.size); query.addBindValue(source.mtime);
+    if (!edits.isEmpty()) query.addBindValue(QString::fromUtf8(edits));
+    if (!query.exec()) throw std::runtime_error("Unable to write assembly edits");
+}
+
+QByteArray OverrideStore::edits(const SourceIdentity& source) const
+{
+    QSqlQuery query(QSqlDatabase::database(connectionName_));
+    query.prepare(QStringLiteral("SELECT edits FROM assembly_edits WHERE source_hash = ? AND source_size = ? AND source_mtime = ?"));
+    query.addBindValue(source.hash); query.addBindValue(source.size); query.addBindValue(source.mtime);
+    return query.exec() && query.next() ? query.value(0).toString().toUtf8() : QByteArray{};
 }
 
 void OverrideStore::removeAppearance(const SourceIdentity& source, const QString& targetId, const QString& scope)

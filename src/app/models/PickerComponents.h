@@ -18,6 +18,7 @@ struct PickerComponent final {
     QString id;
     QString parentId;
     QString name;
+    QString sourceName;   // in the file, when it is called something else in Loupe
     QString hierarchyPath;
     // The part definition this row places, for a part; empty for an assembly.
     QString definitionId;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/export/AssemblyStructure.h"
 #include "core/export/ExportPlan.h"
 #include "core/export/ShapeColors.h"
 #include "core/import/StepImporter.h"
@@ -17,9 +18,12 @@ struct ExportResult {
 
 class StepExporter {
 public:
-    // Writes the part in the file's own colours, except where `colors` has the user's.
+    // Writes the part in the file's own colours, except where `colors` has the user's. A `structure`
+    // whose datum is an axis placement adds it, in assembly coordinates; the rest of it is for
+    // `imported` to have (arranged).
     [[nodiscard]] ExportResult write(const import::ImportResult& imported, const OutputRow& output,
-                                     const ColorOverrides& colors = {}) const;
+                                     const ColorOverrides& colors = {},
+                                     const AssemblyStructure& structure = {}) const;
 };
 
 } // namespace loupe::exporting

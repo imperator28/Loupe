@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonObject>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -40,7 +41,8 @@ struct NodeColor {
 // The whole open assembly as one file, leaving out the listed nodes (#7). `format` is
 // "step" (the tree kept), "stl" (one mesh), or "dxf" / "svg" / "pdf" (one drawing, seen from
 // `viewDirection`); `placements` moves nodes to where the exploded view has them, and `colors`
-// are the user's, which a STEP file carries in place of the source file's.
+// are the user's, which a STEP file carries in place of the source file's. `structure` is what the user
+// changed about the names, the tree and the origin; the worker reads it as it does a plan's.
 struct ExportAssembly {
     std::uint64_t requestId{};
     QString destination;
@@ -51,6 +53,7 @@ struct ExportAssembly {
     std::array<double, 3> viewDirection{0.0, 0.0, 1.0};
     std::array<double, 3> upDirection{0.0, 1.0, 0.0};
     QVector<NodeColor> colors;
+    QJsonObject structure;
 };
 struct Ready { Version version; };
 struct Progress { std::uint64_t requestId{}; QString stage; double fraction{}; };

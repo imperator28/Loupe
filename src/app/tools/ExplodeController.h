@@ -48,6 +48,10 @@ public:
     // Each node's parent in the assembly tree, as the tree shows it. Replacing it starts
     // over: every node goes back to where the file puts it.
     void setHierarchy(const QHash<QString, QString>& parentByNode);
+    // The same parts in another tree (#47), where a sub-assembly may be new or gone. Nothing
+    // moves on screen: each part keeps its place, by moves worked out for its new parent.
+    // A layout saved before is put into the tree as it is now in the same way.
+    void rearrange(const QHash<QString, QString>& parentByNode);
     // A drawn part's assembled bounds, in mm. Called for each mesh segment; they add up.
     void includePartBounds(const QString& nodeId, const QVector3D& minimum, const QVector3D& maximum);
     void clear();
@@ -229,6 +233,11 @@ private:
     };
     enum class Interaction { None, Handle, AutoExplode };
 
+    void setParents(const QHash<QString, QString>& parentByNode);
+    [[nodiscard]] State stateOf(const QVariantMap& snapshot) const;
+    // `state`, made in the tree `parents`, as it is in the tree there is now.
+    [[nodiscard]] State carriedOver(const State& state, const QHash<QString, QString>& parents) const;
+
     [[nodiscard]] Bounds nodeBounds(const QString& nodeId) const;
     [[nodiscard]] QHash<QString, QVector3D> autoExplodeVectors(const QString& scopeId) const;
     [[nodiscard]] QStringList partsUnder(const QString& nodeId) const;
@@ -245,13 +254,14 @@ private:
     // from the assembly (a drag, a spread, a typed move) starts a new layout and sets the
     // kept one aside; anything else brings the kept layout back first.
     void showLayoutForEditing(EditFrom from = EditFrom::Layout);
-    [[nodiscard]] static QVariantMap snapshotOf(const State& state);
+    [[nodiscard]] QVariantMap snapshotOf(const State& state) const;
     void announce(const QStringList& partIds);
     void announceStateChange(const State& before);
     void pushUndo(const State& before);
     void applyEdit(const State& before, const QStringList& changedNodes);
 
     QHash<QString, QString> parentByNode_;
+    QHash<QString, QString> sourceParents_;   // the file's tree, which a layout is of unless it says
     QHash<QString, QStringList> childrenByNode_;
     QHash<QString, Bounds> partBounds_;
     State state_;

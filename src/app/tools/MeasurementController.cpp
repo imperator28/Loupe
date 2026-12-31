@@ -28,11 +28,6 @@ QVariantMap detail(const QString& label, const QString& value)
     return {{QStringLiteral("label"), label}, {QStringLiteral("value"), value}};
 }
 
-QString coordinates(const QVector3D& point)
-{
-    return QStringLiteral("(%1, %2, %3) mm").arg(formatValue(point.x()), formatValue(point.y()), formatValue(point.z()));
-}
-
 // The point halfway along a polyline, for a label on an edge.
 QVector3D midpointOf(const QVector<QVector3D>& polyline, const QVector3D& fallback)
 {
@@ -67,6 +62,38 @@ void MeasurementController::setEffectiveUnit(const QString& unit)
     effectiveUnit_ = normalized;
     recompute();
     emit resultChanged();
+}
+
+QString MeasurementController::coordinates(const QVector3D& pointMm) const
+{
+    const auto point = readingFrame_.map(pointMm);
+    return QStringLiteral("(%1, %2, %3) mm").arg(formatValue(point.x()), formatValue(point.y()), formatValue(point.z()));
+}
+
+void MeasurementController::setReadingFrame(const QMatrix4x4& fromFile)
+{
+    if (readingFrame_ == fromFile) return;
+    readingFrame_ = fromFile;
+    recompute();
+    emit resultChanged();
+}
+
+bool MeasurementController::boundsFollowFrame() const
+{
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            const auto size = std::abs(readingFrame_(row, column));
+            if (size > 1e-4F && size < 0.9999F) return false;
+        }
+    }
+    return true;
+}
+
+QVector3D MeasurementController::readBounds() const
+{
+    if (!boundsFollowFrame()) return boundsMm_;
+    const auto turned = readingFrame_.mapVector(boundsMm_);
+    return {std::abs(turned.x()), std::abs(turned.y()), std::abs(turned.z())};
 }
 
 void MeasurementController::setMode(const MeasurementMode mode)
@@ -593,7 +620,7 @@ void MeasurementController::recompute()
                               {QStringLiteral("text"), text}};
     };
     const auto deltas = [this](const QVector3D& from, const QVector3D& to) {
-        const auto delta = to - from;
+        const auto delta = readingFrame_.mapVector(to - from);
         result_.details.append(detail(QStringLiteral("ΔX"), formatLength(std::abs(delta.x()))));
         result_.details.append(detail(QStringLiteral("ΔY"), formatLength(std::abs(delta.y()))));
         result_.details.append(detail(QStringLiteral("ΔZ"), formatLength(std::abs(delta.z()))));
@@ -823,10 +850,11 @@ void MeasurementController::recompute()
         result_.valid = true;
         result_.quantity = Quantity::Bounds;
         result_.title = selectionPartCount_ > 1 ? tr("Bounds · %1 parts").arg(selectionPartCount_) : tr("Bounds");
-        result_.method = tr("Box along X, Y and Z around the parts as drawn");
-        result_.details.append(detail(QStringLiteral("X"), formatLength(boundsMm_.x())));
-        result_.details.append(detail(QStringLiteral("Y"), formatLength(boundsMm_.y())));
-        result_.details.append(detail(QStringLiteral("Z"), formatLength(boundsMm_.z())));
+        result_.method = boundsFollowFrame() ? tr("Box along X, Y and Z around the parts as drawn")
+                                             : tr("Box along the file's own X, Y and Z, not the turned datum's");
+        result_.details.append(detail(QStringLiteral("X"), formatLength(readBounds().x())));
+        result_.details.append(detail(QStringLiteral("Y"), formatLength(readBounds().y())));
+        result_.details.append(detail(QStringLiteral("Z"), formatLength(readBounds().z())));
         if (hasBox_) {
             result_.annotation = {{QStringLiteral("kind"), QStringLiteral("box")},
                                   {QStringLiteral("minimum"), QVariant::fromValue(boxMinimum_)},
@@ -886,7 +914,7 @@ QString MeasurementController::resultLabel() const
     case MeasurementMode::Bounds: {
         const auto divisor = static_cast<float>(lengthDivisor());
         return QStringLiteral("%1 × %2 × %3 %4")
-            .arg(formatValue(boundsMm_.x() / divisor), formatValue(boundsMm_.y() / divisor), formatValue(boundsMm_.z() / divisor), resultUnit());
+            .arg(formatValue(readBounds().x() / divisor), formatValue(readBounds().y() / divisor), formatValue(readBounds().z() / divisor), resultUnit());
     }
     }
     return {};
@@ -909,8 +937,8 @@ QString MeasurementController::resultText() const
     case Quantity::Bounds: {
         const auto divisor = lengthDivisor();
         const auto decimals = inches ? 4 : 3;
-        return QStringLiteral("%1 × %2 × %3").arg(fixed(boundsMm_.x() / divisor, decimals), fixed(boundsMm_.y() / divisor, decimals),
-                                                   fixed(boundsMm_.z() / divisor, decimals));
+        return QStringLiteral("%1 × %2 × %3").arg(fixed(readBounds().x() / divisor, decimals), fixed(readBounds().y() / divisor, decimals),
+                                                   fixed(readBounds().z() / divisor, decimals));
     }
     case Quantity::None: return {};
     }

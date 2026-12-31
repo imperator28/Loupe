@@ -1,4 +1,5 @@
 #include "worker/WorkerServer.h"
+#include "worker/StructureJson.h"
 
 #include "core/import/StepImporter.h"
 #include "core/drawing/DrawingExporter.h"
@@ -168,6 +169,8 @@ struct DecodedExportPlan final {
     // The user's colours. Beside the reviewed plan, not part of its fingerprint: they change
     // nothing about which files are written or where.
     loupe::exporting::ColorOverrides colors;
+    // The user's names, tree and origin, likewise: the plan names the files after them already.
+    loupe::exporting::AssemblyStructure structure;
 };
 
 DecodedExportPlan decodeExportPlan(const QByteArray& bytes)
@@ -215,6 +218,7 @@ DecodedExportPlan decodeExportPlan(const QByteArray& bytes)
     const auto colors = object.value(QStringLiteral("colors")).toObject();
     for (auto entry = colors.begin(); entry != colors.end(); ++entry)
         decoded.colors.emplace(entry.key().toStdString(), entry.value().toString().toStdString());
+    decoded.structure = decodeStructure(object.value(QStringLiteral("structure")).toObject());
     return decoded;
 }
 
@@ -231,6 +235,14 @@ QByteArray encodeSnapshot(const loupe::import::ImportResult& imported, const lou
         };
         // Only where a part is defined more than once in the file; else the definition says it.
         if (node.partId) object.insert(QStringLiteral("partId"), QString::fromStdString(*node.partId));
+        if (node.kind != loupe::domain::NodeKind::Definition) {
+            // The same component in every copy of a sub-assembly has the same path in the file.
+            object.insert(QStringLiteral("componentPath"), QString::fromStdString(node.hierarchyPath));
+            if (node.assemblyDefinition)
+                object.insert(QStringLiteral("assemblyDefinition"), QString::fromStdString(*node.assemblyDefinition));
+            if (!node.definitionName.empty() && node.definitionName != node.name)
+                object.insert(QStringLiteral("definitionName"), QString::fromStdString(node.definitionName));
+        }
         nodes.append(object);
     }
     QJsonArray geometry;
@@ -1096,6 +1108,18 @@ void WorkerServer::open(const std::uint64_t requestId, const QString& path, cons
     });
 }
 
+namespace {
+
+template <typename Session>
+loupe::import::ImportResult arrangedForExport(const Session& session, const loupe::exporting::AssemblyStructure& structure)
+{
+    return loupe::exporting::arranged(session.imported, structure,
+                                      session.unitDecision.sourceToMillimeters
+                                          * loupe::exporting::detail::nativeUnitRebase(session.imported));
+}
+
+} // namespace
+
 void WorkerServer::executeExportPlan(const std::uint64_t requestId, const QByteArray& planJson,
                                      const QString& fingerprint)
 {
@@ -1112,9 +1136,11 @@ void WorkerServer::executeExportPlan(const std::uint64_t requestId, const QByteA
     std::optional<loupe::exporting::ExportPlan> reviewedPlan;
     std::vector<std::string> reviewedNodeOrder;
     loupe::exporting::ColorOverrides colors;
+    loupe::exporting::AssemblyStructure structure;
     try {
         auto decoded = decodeExportPlan(planJson);
         colors = std::move(decoded.colors);
+        structure = std::move(decoded.structure);
         reviewedNodeOrder = std::move(decoded.reviewedNodeOrder);
         reviewedPlan.emplace(loupe::exporting::buildPlan(decoded.request));
         if (QString::fromStdString(reviewedPlan->fingerprint()) != fingerprint) {
@@ -1159,11 +1185,23 @@ void WorkerServer::executeExportPlan(const std::uint64_t requestId, const QByteA
 
     auto* thread = QThread::create([requestId, plan = std::move(*reviewedPlan),
                                     reviewedRowIndexes = std::move(reviewedRowIndexes), colors = std::move(colors),
-                                    document, job, post, finish] {
+                                    structure = std::move(structure), document, job, post, finish] {
         int succeeded{};
         int failed{};
         const auto& outputs = plan.outputs();
         const int rowCount = static_cast<int>(outputs.size());
+        loupe::import::ImportResult imported;
+        try {
+            imported = arrangedForExport(*document, structure);
+        } catch (const std::exception& error) {
+            post({{QStringLiteral("type"), QStringLiteral("failed")},
+                  {QStringLiteral("requestId"), static_cast<qint64>(requestId)},
+                  {QStringLiteral("code"), QStringLiteral("export_gate_failed")},
+                  {QStringLiteral("message"), QString::fromUtf8(error.what())},
+                  {QStringLiteral("recoverable"), true}});
+            finish();
+            return;
+        }
         for (int outputIndex = 0; outputIndex < rowCount; ++outputIndex) {
             if (job->canceled.load()) {
                 post({{QStringLiteral("type"), QStringLiteral("canceled")},
@@ -1183,9 +1221,9 @@ void WorkerServer::executeExportPlan(const std::uint64_t requestId, const QByteA
                   {QStringLiteral("fraction"), fraction}});
             try {
                 if (output.format() == loupe::exporting::Format::Step) {
-                    static_cast<void>(loupe::exporting::StepExporter{}.write(document->imported, output, colors));
+                    static_cast<void>(loupe::exporting::StepExporter{}.write(imported, output, colors, structure));
                 } else {
-                    static_cast<void>(loupe::exporting::StlExporter{}.write(document->imported, output));
+                    static_cast<void>(loupe::exporting::StlExporter{}.write(imported, output));
                 }
                 post({{QStringLiteral("type"), QStringLiteral("exportProgress")},
                       {QStringLiteral("requestId"), static_cast<qint64>(requestId)},
@@ -1236,6 +1274,8 @@ struct DecodedDrawingPlan final {
     // looking at rather than the plan's canonical order.
     std::vector<std::string> reviewedDrawingOrder;
     bool includeScaleFiducial{};
+    // The user's names and tree; a drawing's origin is its own, so the datum has no part in it.
+    loupe::exporting::AssemblyStructure structure;
 };
 
 [[nodiscard]] loupe::drawing::DrawingContent drawingContentFor(const QString& mode)
@@ -1316,6 +1356,7 @@ DecodedDrawingPlan decodeDrawingPlan(const QByteArray& bytes)
         if (!leafName.isEmpty()) request.outputLeafNames.emplace(drawingId, leafName.toUtf8().toStdString());
         decoded.reviewedDrawingOrder.push_back(drawingId);
     }
+    decoded.structure = decodeStructure(object.value(QStringLiteral("structure")).toObject());
     return decoded;
 }
 
@@ -1337,8 +1378,10 @@ void WorkerServer::executeDrawingPlan(const std::uint64_t requestId, const QByte
     std::optional<loupe::drawing::DrawingPlan> reviewedPlan;
     std::vector<std::string> reviewedDrawingOrder;
     bool includeScaleFiducial{};
+    loupe::exporting::AssemblyStructure structure;
     try {
         auto decoded = decodeDrawingPlan(planJson);
+        structure = std::move(decoded.structure);
         reviewedDrawingOrder = std::move(decoded.reviewedDrawingOrder);
         includeScaleFiducial = decoded.includeScaleFiducial;
         // Rebuilt here rather than trusted: the plan the worker executes has to be the one
@@ -1388,12 +1431,25 @@ void WorkerServer::executeDrawingPlan(const std::uint64_t requestId, const QByte
     // One thread, and rows are projected one at a time on it. BRepLib::Plane() is a mutable
     // global static that hidden-line removal reads, so HLR jobs cannot be parallelised.
     auto* thread = QThread::create([requestId, plan = std::move(*reviewedPlan),
-                                    reviewedRowIndexes = std::move(reviewedRowIndexes), document, job,
+                                    reviewedRowIndexes = std::move(reviewedRowIndexes),
+                                    structure = std::move(structure), document, job,
                                     includeScaleFiducial, post, finish] {
         int succeeded{};
         int failed{};
         const auto& outputs = plan.outputs();
         const int rowCount = static_cast<int>(outputs.size());
+        loupe::import::ImportResult imported;
+        try {
+            imported = arrangedForExport(*document, structure);
+        } catch (const std::exception& error) {
+            post({{QStringLiteral("type"), QStringLiteral("failed")},
+                  {QStringLiteral("requestId"), static_cast<qint64>(requestId)},
+                  {QStringLiteral("code"), QStringLiteral("export_gate_failed")},
+                  {QStringLiteral("message"), QString::fromUtf8(error.what())},
+                  {QStringLiteral("recoverable"), true}});
+            finish();
+            return;
+        }
         for (int outputIndex = 0; outputIndex < rowCount; ++outputIndex) {
             if (job->canceled.load()) {
                 post({{QStringLiteral("type"), QStringLiteral("canceled")},
@@ -1411,7 +1467,7 @@ void WorkerServer::executeDrawingPlan(const std::uint64_t requestId, const QByte
                   {QStringLiteral("stage"), QStringLiteral("Projecting %1").arg(QFileInfo(path).fileName())},
                   {QStringLiteral("fraction"), static_cast<double>(outputIndex) / static_cast<double>(rowCount)}});
             try {
-                const auto result = loupe::drawing::DrawingExporter{}.write(document->imported, output,
+                const auto result = loupe::drawing::DrawingExporter{}.write(imported, output,
                                                                            includeScaleFiducial);
                 ++succeeded;
                 auto message = QStringLiteral("Written and validated");
@@ -1503,11 +1559,13 @@ void WorkerServer::requestDrawingPreview(const std::uint64_t requestId, const QB
     };
 
     auto* thread = QThread::create([requestId, revision, nodeId, contentMode, numerator, denominator,
-                                    sourceToMillimeters, view, up, session, post, server] {
+                                    sourceToMillimeters, view, up, session, post, server,
+                                    structureJson = object.value(QStringLiteral("structure")).toObject()] {
         try {
-            const auto& node = loupe::exporting::detail::selectedNode(session->imported,
+            const auto imported = arrangedForExport(*session, decodeStructure(structureJson));
+            const auto& node = loupe::exporting::detail::selectedNode(imported,
                                                                      nodeId.toUtf8().toStdString());
-            auto shape = loupe::exporting::detail::localShape(session->imported, node);
+            auto shape = loupe::exporting::detail::localShape(imported, node);
             shape = loupe::exporting::detail::placedInAssembly(shape, node);
 
             loupe::drawing::ProjectionRequest projection;
@@ -1520,7 +1578,7 @@ void WorkerServer::requestDrawingPreview(const std::uint64_t requestId, const QB
                     ? loupe::drawing::ContentMode::TechnicalView
                     : loupe::drawing::ContentMode::CutContours;
             projection.sourceToMillimeters = sourceToMillimeters
-                * loupe::exporting::detail::nativeUnitRebase(session->imported)
+                * loupe::exporting::detail::nativeUnitRebase(imported)
                 * (static_cast<double>(numerator) / static_cast<double>(denominator));
             const auto projected = loupe::drawing::project(projection);
 
@@ -1572,6 +1630,12 @@ void WorkerServer::exportAssembly(const protocol::ExportAssembly& command)
         request.moved.emplace(placement.nodeId.toStdString(), move);
     }
     for (const auto& [nodeId, color] : command.colors) request.colors.emplace(nodeId.toStdString(), color.toStdString());
+    try {
+        request.structure = decodeStructure(command.structure);
+    } catch (const std::exception& error) {
+        fail(requestId, QStringLiteral("assembly_export_failed"), QString::fromUtf8(error.what()));
+        return;
+    }
     const gp_Vec view(command.viewDirection[0], command.viewDirection[1], command.viewDirection[2]);
     const gp_Vec up(command.upDirection[0], command.upDirection[1], command.upDirection[2]);
     if (view.Magnitude() > 1e-9 && up.Magnitude() > 1e-9 && !view.IsParallel(up, 1e-6)) {

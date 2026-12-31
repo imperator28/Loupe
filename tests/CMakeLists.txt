@@ -108,6 +108,9 @@ add_executable(loupe-application-controller-tests
     app/test_application_controller.cpp
     fixtures/FixtureFactory.cpp
     "${PROJECT_SOURCE_DIR}/src/app/ApplicationController.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.h"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEdits.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/platform/StartupTrace.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/worker/WorkerLaunch.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/render/PartPalette.cpp"
@@ -231,6 +234,9 @@ add_executable(loupe-qml-smoke-tests
     "${PROJECT_SOURCE_DIR}/src/app/platform/UpdateController.h"
     "${PROJECT_SOURCE_DIR}/src/app/platform/WindowManager.h"
     "${PROJECT_SOURCE_DIR}/src/app/ApplicationController.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.h"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEdits.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/platform/StartupTrace.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/worker/WorkerLaunch.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/render/PartPalette.cpp"
@@ -396,6 +402,18 @@ target_include_directories(loupe-saved-views-tests PRIVATE "${PROJECT_SOURCE_DIR
 loupe_enable_warnings(loupe-saved-views-tests)
 
 add_test(NAME saved-views COMMAND loupe-saved-views-tests)
+
+add_executable(loupe-assembly-edits-tests
+    app/test_assembly_edits.cpp
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.h"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEdits.cpp"
+)
+target_link_libraries(loupe-assembly-edits-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
+target_include_directories(loupe-assembly-edits-tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+loupe_enable_warnings(loupe-assembly-edits-tests)
+
+add_test(NAME assembly-edits COMMAND loupe-assembly-edits-tests)
 
 add_executable(loupe-assembly-tree-tests
     app/test_assembly_tree_model.cpp

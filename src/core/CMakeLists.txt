@@ -16,6 +16,7 @@ add_library(loupe-core STATIC
     export/ShapeSelection.cpp
     export/AssemblyExporter.cpp
     export/AssemblyStructure.cpp
+    export/DatumAxes.cpp
     export/StepExporter.cpp
     export/StlExporter.cpp
     import/SameParts.cpp

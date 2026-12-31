@@ -15,6 +15,8 @@ set(loupe_worker_sources
     WorkerServer.h
     ImportSession.cpp
     ImportSession.h
+    StructureJson.cpp
+    StructureJson.h
 )
 
 function(loupe_add_worker target use_mimalloc)

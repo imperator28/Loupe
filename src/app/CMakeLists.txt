@@ -22,6 +22,10 @@ qt_add_executable(loupe-app
     export/ExportWorkspaceController.h
     drawing/DrawingWorkspaceController.cpp
     drawing/DrawingWorkspaceController.h
+    edit/AssemblyEdits.cpp
+    edit/AssemblyEdits.h
+    edit/AssemblyEditor.cpp
+    edit/AssemblyEditor.h
     models/AssemblyTreeModel.cpp
     models/PickerComponents.cpp
     models/PickerComponents.h

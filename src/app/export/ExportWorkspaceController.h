@@ -80,6 +80,9 @@ public:
     [[nodiscard]] bool exportSucceeded() const noexcept { return exportSucceeded_; }
 
     void replaceSnapshot(const QString& snapshotJson);
+    // The same file under other names or in another tree (#46, #47): what is checked stays
+    // checked, and typed file names stay. Waits for a running export to finish.
+    void updateSnapshot(const QString& snapshotJson);
     void reset();
     void setDocumentReady(bool ready);
     void setExportRequestId(std::uint64_t requestId);
@@ -124,6 +127,8 @@ signals:
     void cancelRequested(quint64 requestId);
 
 private:
+    void applyPendingSnapshot();
+    QString pendingSnapshot_;
     // One file of the export: a checked component and every other checked copy of it. The
     // first one checked stands for them all and is what the worker writes.
     struct OutputGroup {

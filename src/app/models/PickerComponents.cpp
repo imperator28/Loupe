@@ -62,6 +62,7 @@ bool PickerComponents::replaceSnapshot(const QString& snapshotJson)
         component.id = node.value(QStringLiteral("id")).toString();
         component.parentId = node.value(QStringLiteral("parentId")).toString();
         component.name = node.value(QStringLiteral("name")).toString().trimmed();
+        component.sourceName = node.value(QStringLiteral("sourceName")).toString(component.name).trimmed();
         component.kind = node.value(QStringLiteral("kind")).toInt();
         component.definitionId = node.value(QStringLiteral("definitionId")).toString();
         component.partId = node.value(QStringLiteral("partId")).toString(component.definitionId);
@@ -85,7 +86,7 @@ bool PickerComponents::replaceSnapshot(const QString& snapshotJson)
             ++component.depth;
             parentId = components_.at(indexById_.value(parentId)).parentId;
         }
-        const auto normalizedName = component.name.trimmed().toUpper();
+        const auto normalizedName = component.sourceName.toUpper();
         const auto parentIndex = indexById_.value(component.parentId, -1);
         const bool rawBodyName = normalizedName == QStringLiteral("SOLID")
             || normalizedName == QStringLiteral("COMPOUND") || normalizedName == QStringLiteral("BODY");
