@@ -106,40 +106,126 @@ Item {
         if (made.length > 0) Qt.callLater(function() { root.beginRename(made) })
     }
 
-    // Dragging rows: the nodes dragged, where the pointer is, and the row and side a release
-    // would drop at ("into", "before" or "after"), or null where it would do nothing.
+    // Dragging rows, as outline tools have it. On a sub-assembly's row: into it. Between two
+    // rows: there, and where the gap could belong to several levels (below the last part of a
+    // sub-assembly) moving sideways picks which: right is deeper, left further out. Straight
+    // down keeps the level the row had, or the nearest there is.
+    //
+    // dropTarget is null where letting go would do nothing, or { side: "into", "before" or
+    // "after" the row nodeId; parentId: the sub-assembly it would be in, "" for the top;
+    // depth: the level; gapY: where the line goes, in the tree's content }.
     property var dragNodeIds: []
     property point dragPoint: Qt.point(0, 0)
+    property point dragScenePoint: Qt.point(0, 0)
+    property real dragStartX: 0
+    property int dragStartDepth: 0
     property var dropTarget: null
+    // Sideways travel for one level.
+    readonly property int dragLevelStep: 20
+    // 12 px a level for the first four, 4 px beyond: a deep branch keeps its names readable
+    // instead of being indented off the panel.
+    function treeIndent(depth) {
+        return theme.spacing2 + Math.min(depth, 4) * 12 + Math.max(0, depth - 4) * 4
+    }
+    function beginRowDrag(nodeId, depth, scenePoint) {
+        dragNodeIds = nodesFor(nodeId)
+        dragStartX = scenePoint.x
+        dragStartDepth = depth
+        dragRowsTo(scenePoint)
+    }
     function dropTargetAt(scenePoint) {
         const inView = assemblyTree.mapFromItem(null, scenePoint.x, scenePoint.y)
-        if (inView.x < 0 || inView.y < 0 || inView.x > assemblyTree.width || inView.y > assemblyTree.height) return null
+        if (inView.x < -40 || inView.y < 0 || inView.x > assemblyTree.width + 40 || inView.y > assemblyTree.height || assemblyTree.rows === 0) return null
         const at = assemblyTree.contentItem.mapFromItem(null, scenePoint.x, scenePoint.y)
-        const cell = assemblyTree.cellAtPosition(at.x, at.y, true)
-        const row = cell.y >= 0 ? assemblyTree.itemAtCell(cell) : null
+        const cell = assemblyTree.cellAtPosition(assemblyTree.width / 2, at.y, true)
+        // Below the last row is after it.
+        let rowIndex = cell.y >= 0 ? cell.y : assemblyTree.rows - 1
+        const row = assemblyTree.itemAtCell(Qt.point(0, rowIndex))
         if (!row) return null
         const part = (at.y - row.y) / Math.max(1, row.height)
-        const assembly = editor.isAssembly(row.stableId)
-        // The middle of a sub-assembly is into it; so is the foot of an open one, where a line
-        // would point at its first component.
-        let side = assembly ? (part < 0.28 ? "before" : part > 0.72 && !(row.hasChildren && row.expanded) ? "after" : "into")
-                            : (part < 0.5 ? "before" : "after")
-        if (side !== "into" && !editor.canDrop(dragNodeIds, row.stableId, false) && assembly) side = "into"
-        return editor.canDrop(dragNodeIds, row.stableId, side === "into") ? { nodeId: row.stableId, side: side } : null
+        const idAt = function(index) { return controller.assemblyTree.stableIdAt(assemblyTree.index(index, 0)) }
+        if (part > 0.25 && part < 0.75 && editor.isAssembly(row.stableId) && editor.canDrop(dragNodeIds, row.stableId, true))
+            return { nodeId: row.stableId, side: "into", parentId: row.stableId, depth: row.depth + 1, gapY: -1 }
+
+        // The gap above row `below`.
+        const below = part < 0.5 ? rowIndex : rowIndex + 1
+        const gapY = part < 0.5 ? row.y : row.y + row.height
+        const hasNext = below < assemblyTree.rows
+        const beside = function(id, side, depth) {
+            return editor.canDrop(dragNodeIds, id, false)
+                ? { nodeId: id, side: side, parentId: editor.parentOf(id), depth: depth, gapY: gapY } : null
+        }
+        const above = below - 1
+        if (above < 0) return beside(idAt(0), "before", 0)
+        const aboveDepth = assemblyTree.depth(above)
+        const nextDepth = hasNext ? assemblyTree.depth(below) : 0
+        // Right under an open sub-assembly's own row: before its first component.
+        if (hasNext && nextDepth > aboveDepth) return beside(idAt(below), "before", nextDepth)
+        // After the row above, or after any sub-assembly that ends with it.
+        const wanted = Math.max(nextDepth, Math.min(aboveDepth, dragStartDepth + Math.round((scenePoint.x - dragStartX) / dragLevelStep)))
+        const candidates = []
+        for (let depth = aboveDepth, index = above; depth >= nextDepth; --depth) {
+            while (assemblyTree.depth(index) > depth) --index
+            candidates.push({ id: idAt(index), depth: depth })
+        }
+        candidates.sort(function(a, b) { return Math.abs(a.depth - wanted) - Math.abs(b.depth - wanted) })
+        for (const candidate of candidates) {
+            // Where it is already: nothing to do, rather than some other level.
+            if (candidate.depth === wanted && dragNodeIds.indexOf(candidate.id) >= 0) return null
+            const target = beside(candidate.id, "after", candidate.depth)
+            if (target) return target
+        }
+        return null
     }
     function dragRowsTo(scenePoint) {
+        if (dragNodeIds.length === 0) return
+        dragScenePoint = Qt.point(scenePoint.x, scenePoint.y)
         dragPoint = root.mapFromItem(null, scenePoint.x, scenePoint.y)
         dropTarget = dropTargetAt(scenePoint)
+    }
+    function cancelRowDrag() {
+        dragNodeIds = []
+        dropTarget = null
+    }
+    // Held over a closed sub-assembly, it opens.
+    readonly property string dragOpensId: dropTarget && dropTarget.side === "into" ? dropTarget.nodeId : ""
+    onDragOpensIdChanged: {
+        if (dragOpensId.length > 0) springOpen.restart()
+        else springOpen.stop()
+    }
+    Timer {
+        id: springOpen
+        interval: 700
+        onTriggered: {
+            const row = assemblyTree.rowAtIndex(root.controller.assemblyTree.indexForStableId(root.dragOpensId))
+            if (row < 0 || assemblyTree.isExpanded(row)) return
+            assemblyTree.expand(row)
+            Qt.callLater(function() { root.dragRowsTo(root.dragScenePoint) })
+        }
+    }
+    // What letting go would do, in words.
+    readonly property string dropText: {
+        if (dragNodeIds.length === 0 || !editor) return ""
+        if (!dropTarget) return qsTr("Drop on a sub-assembly or between rows")
+        if (dropTarget.parentId.length === 0) return qsTr("To the top level")
+        const name = editor.displayName(dropTarget.parentId)
+        const copies = editor.copyCount(dropTarget.parentId)
+        const unchanged = dragNodeIds.every(function(id) { return editor.parentOf(id) === dropTarget.parentId })
+        if (unchanged) return qsTr("Reorder in %1").arg(name)
+        return copies > 1 ? qsTr("Into %1 (all %2 copies)").arg(name).arg(copies) : qsTr("Into %1").arg(name)
     }
     function dropRows() {
         const ids = dragNodeIds
         const target = dropTarget
-        dragNodeIds = []
-        dropTarget = null
+        cancelRowDrag()
         if (!target || ids.length === 0) return
+        // Where it went is shown, even in one that was closed.
+        openedByDrop = target.parentId
         if (target.side === "into") editor.moveInto(ids, target.nodeId)
         else editor.moveBeside(ids, target.nodeId, target.side === "after")
+        openedByDrop = ""
     }
+    property string openedByDrop: ""
 
     // A changed tree opens again as it was: the same branches closed, at the same place.
     property var closedBranches: []
@@ -149,7 +235,8 @@ Item {
         const closed = []
         for (let row = 0; row < assemblyTree.rows; ++row) {
             const index = assemblyTree.index(row, 0)
-            if (!assemblyTree.isExpanded(row) && model.hasChildren(index)) closed.push(model.stableIdAt(index))
+            if (!assemblyTree.isExpanded(row) && model.hasChildren(index) && model.stableIdAt(index) !== openedByDrop)
+                closed.push(model.stableIdAt(index))
         }
         closedBranches = closed
         treePlace = assemblyTree.contentY - assemblyTree.originY
@@ -427,10 +514,49 @@ Item {
                             if (step === 0) return
                             const end = assemblyTree.originY + Math.max(0, assemblyTree.contentHeight - assemblyTree.height)
                             assemblyTree.contentY = Math.max(assemblyTree.originY, Math.min(end, assemblyTree.contentY + step))
+                            // Other rows are under the pointer now.
+                            root.dragRowsTo(root.dragScenePoint)
                         }
                     }
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    // Where dragged rows would go between others: a line that starts at the names
+                    // of its level, and one down to it from the sub-assembly it is in.
+                    Item {
+                        id: dropLine
+                        objectName: "treeDropLine"
+                        parent: assemblyTree.contentItem
+                        z: 10
+                        visible: root.dropTarget !== null && root.dropTarget.side !== "into"
+                        readonly property int level: root.dropTarget ? root.dropTarget.depth : 0
+                        readonly property int parentRow: {
+                            if (!visible || root.dropTarget.parentId.length === 0) return -1
+                            return assemblyTree.rowAtIndex(root.controller.assemblyTree.indexForStableId(root.dropTarget.parentId))
+                        }
+                        x: root.treeIndent(level) + 20
+                        y: root.dropTarget ? Math.max(1, root.dropTarget.gapY) - 1 : 0
+                        width: assemblyTree.width - x - root.theme.spacing1
+                        height: 2
+                        Rectangle { anchors.fill: parent; color: root.theme.accent }
+                        Rectangle {
+                            x: -7; y: -3; width: 8; height: 8; radius: 4
+                            color: root.theme.surfaceRaised
+                            border.color: root.theme.accent
+                            border.width: 2
+                        }
+                        // Rows are all one height, so the parent's place is known even scrolled away.
+                        Rectangle {
+                            readonly property int rowsUp: dropLine.parentRow < 0 ? 0
+                                : Math.round(dropLine.y / root.theme.rowCompact) - dropLine.parentRow - 1
+                            visible: rowsUp > 0
+                            x: root.treeIndent(Math.max(0, dropLine.level - 1)) + 9 - dropLine.x
+                            y: -height
+                            width: 2
+                            height: rowsUp * root.theme.rowCompact
+                            color: root.theme.accent
+                            opacity: 0.5
+                        }
+                    }
                     delegate: TreeViewDelegate {
                         id: treeDelegate
                         objectName: "treeRow-" + stableId
@@ -448,7 +574,10 @@ Item {
                         // Exports leave out a sub-assembly with nothing in it.
                         readonly property bool emptyAssembly: !hasChildren && root.editor !== null && root.editRevision >= 0
                                                               && root.editor.isAssembly(stableId)
-                        readonly property string dropSide: root.dropTarget && root.dropTarget.nodeId === stableId ? root.dropTarget.side : ""
+                        // Dragged rows would go into it, by its row or by a gap among its components.
+                        readonly property bool receiving: root.dropTarget !== null && root.dropTarget.parentId === stableId
+                        readonly property bool dragged: root.dragNodeIds.indexOf(stableId) >= 0
+                        opacity: dragged ? 0.45 : 1
                         highlighted: root.controller && root.controller.selectedNodeIds.indexOf(stableId) >= 0
                         implicitHeight: root.theme.rowCompact
                         // Keep the label centered against the complete selection
@@ -498,34 +627,23 @@ Item {
                                 ColorAnimation { duration: root.theme.durInstant }
                             }
 
-                            // Where dragged rows would go: around the row, or a line beside it.
+                            // The sub-assembly dragged rows would go into.
                             Rectangle {
+                                objectName: treeDelegate.receiving ? "treeReceivingRow" : ""
                                 anchors.fill: parent
-                                visible: treeDelegate.dropSide === "into"
+                                visible: treeDelegate.receiving
                                 radius: root.theme.radius1
-                                color: "transparent"
+                                color: root.theme.accentTint
                                 border.color: root.theme.accent
-                                border.width: 2
-                            }
-                            Rectangle {
-                                visible: treeDelegate.dropSide === "before" || treeDelegate.dropSide === "after"
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.leftMargin: root.theme.spacing2 + Math.min(treeDelegate.depth, 4) * 12
-                                y: treeDelegate.dropSide === "before" ? 0 : parent.height - height
-                                height: 2
-                                color: root.theme.accent
+                                border.width: root.dropTarget && root.dropTarget.side === "into" ? 2 : 1
                             }
                         }
                         contentItem: RowLayout {
                             implicitHeight: root.theme.rowCompact
                             spacing: root.theme.spacing1
 
-                            // 12 px a level for the first four, 4 px beyond: a deep branch keeps
-                            // its names readable instead of being indented off the panel.
                             Item {
-                                Layout.preferredWidth: root.theme.spacing2 + Math.min(treeDelegate.depth, 4) * 12
-                                                       + Math.max(0, treeDelegate.depth - 4) * 4
+                                Layout.preferredWidth: root.treeIndent(treeDelegate.depth)
                                 Layout.preferredHeight: 1
                             }
 
@@ -714,7 +832,8 @@ Item {
                             onActiveChanged: {
                                 if (active) {
                                     root.commitRename()
-                                    root.dragNodeIds = root.nodesFor(treeDelegate.stableId)
+                                    // From where it was pressed, which is a few pixels back.
+                                    root.beginRowDrag(treeDelegate.stableId, treeDelegate.depth, centroid.scenePressPosition)
                                     root.dragRowsTo(centroid.scenePosition)
                                 } else if (root.dragNodeIds.length > 0) {
                                     root.dropRows()
@@ -722,7 +841,7 @@ Item {
                             }
                             onCentroidChanged: if (active) root.dragRowsTo(centroid.scenePosition)
                             // Taken away (another window, a modal): nothing moves.
-                            onCanceled: { root.dragNodeIds = []; root.dropTarget = null }
+                            onCanceled: root.cancelRowDrag()
                         }
                     }
                 }
@@ -1002,19 +1121,33 @@ Item {
         x: root.dragPoint.x + 14
         y: root.dragPoint.y + 10
         z: 10
-        width: dragLabel.implicitWidth + 16
-        height: dragLabel.implicitHeight + 8
+        width: dragColumn.implicitWidth + 16
+        height: dragColumn.implicitHeight + 8
         radius: root.theme.radius1
         color: root.theme.surfaceRaised
         border.color: root.dropTarget ? root.theme.accent : root.theme.border
-        opacity: root.dropTarget ? 1 : 0.7
-        Label {
-            id: dragLabel
+        opacity: root.dropTarget ? 1 : 0.8
+        Column {
+            id: dragColumn
             anchors.centerIn: parent
-            color: root.foreground
-            text: root.dragNodeIds.length === 1 && root.editor ? root.editor.displayName(root.dragNodeIds[0])
-                                                              : qsTr("%1 components").arg(root.dragNodeIds.length)
+            Label {
+                color: root.foreground
+                font.bold: true
+                text: root.dragNodeIds.length === 1 && root.editor ? root.editor.displayName(root.dragNodeIds[0])
+                                                                  : qsTr("%1 components").arg(root.dragNodeIds.length)
+            }
+            Label {
+                objectName: "treeDropText"
+                color: root.dropTarget ? root.theme.accent : root.theme.muted
+                font.pixelSize: root.theme.fontCaption
+                text: root.dropText
+            }
         }
+    }
+    Shortcut {
+        sequence: "Esc"
+        enabled: root.dragNodeIds.length > 0
+        onActivated: root.cancelRowDrag()
     }
 
     MoveToDialog {

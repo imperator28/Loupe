@@ -220,7 +220,8 @@ Dialog {
                 GuideSection {
                     title: qsTr("Assembly tree")
                     GuideRow { input: ["k:F2", "/", "g:mouseLeft:double-click"]; action: qsTr("Rename a part or sub-assembly") }
-                    GuideRow { input: ["g:mouseLeft:drag"]; action: qsTr("Move the selected rows: onto a sub-assembly to put them in it, between rows to reorder") }
+                    GuideRow { input: ["g:mouseLeft:drag"]; action: qsTr("Move the selected rows: onto a sub-assembly to put them in it, between rows to place them there") }
+                    GuideRow { input: ["t:… sideways"]; action: qsTr("Choose the level at the end of a sub-assembly: right is deeper, left is out. Esc cancels") }
                     GuideRow { input: ["g:mouseRight:click"]; action: qsTr("Move to…, group, dissolve, flatten or make a copy unique") }
                     GuideRow { input: ["k:Mod", "+", "k:Z", "/", "k:Mod", "+", "k:Shift", "+", "k:Z"]; action: qsTr("Undo / redo a name, a move in the tree, the datum, a colour or a material") }
                 }

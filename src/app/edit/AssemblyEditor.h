@@ -71,6 +71,8 @@ public:
     Q_INVOKABLE bool importNames(const QUrl& file);
 
     Q_INVOKABLE [[nodiscard]] bool isAssembly(const QString& id) const { return edits_.isAssembly(id); }
+    // What the node is in, as the tree shows it: "" at the top.
+    Q_INVOKABLE [[nodiscard]] QString parentOf(const QString& id) const { return edits_.visibleParentOf(id); }
     Q_INVOKABLE [[nodiscard]] bool canMove(const QString& id) const { return edits_.canMove(id); }
     Q_INVOKABLE [[nodiscard]] bool canMoveUp(const QString& id) const { return edits_.canMove(id) && edits_.canMove(edits_.visibleParentOf(id)); }
     // Whether the nodes could go into, or beside, this one.
@@ -104,8 +106,11 @@ public:
     void setReadInDatum(bool read);
     Q_INVOKABLE void setDatumOrigin(double x, double y, double z);
     // Turns the datum so that this axis ("x", "y" or "z") points along the direction, with as
-    // little other change as there can be: Z keeps still when X is set.
-    Q_INVOKABLE bool alignDatum(const QString& axis, const QVector3D& direction);
+    // little other change as there can be. With an axis `kept` still, it points as near the
+    // direction as square to that one allows; not at all when the two are parallel.
+    Q_INVOKABLE bool alignDatum(const QString& axis, const QVector3D& direction, const QString& kept = {});
+    // What alignDatum would come to: {x, y, z}, or empty.
+    Q_INVOKABLE [[nodiscard]] QVariantMap alignedDatum(const QString& axis, const QVector3D& direction, const QString& kept = {}) const;
     Q_INVOKABLE void setDatumAngles(double x, double y, double z);
     // Turns the datum a number of degrees about one of its own axes.
     Q_INVOKABLE void turnDatum(const QString& axis, double degrees);

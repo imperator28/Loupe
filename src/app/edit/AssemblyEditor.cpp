@@ -5,7 +5,9 @@
 #include <QtMath>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <optional>
 #include <utility>
 
 namespace loupe::app::edit {
@@ -293,34 +295,57 @@ void AssemblyEditor::setDatumOrigin(const double x, const double y, const double
     setDatum(next);
 }
 
-bool AssemblyEditor::alignDatum(const QString& axis, const QVector3D& vector)
+namespace {
+
+int axisIndex(const QString& axis)
+{
+    return axis == QStringLiteral("x") ? 0 : axis == QStringLiteral("y") ? 1 : axis == QStringLiteral("z") ? 2 : -1;
+}
+
+std::optional<Datum> aligned(Datum datum, const QString& axisName, const QVector3D& vector, const QString& keptName)
 {
     const auto direction = normalized({vector.x(), vector.y(), vector.z()});
-    if (length(direction) < 0.5) return false;
-    auto next = started(datum());
-    if (axis == QStringLiteral("x")) {
-        // Z was set first, normally from a face: X goes along the edge as seen on it.
-        const auto x = across(direction, next.zAxis);
-        if (length(x) < 0.5 || std::abs(dot(direction, next.zAxis)) > 0.9999) {
-            say(tr("That direction is along Z. Pick an edge that lies across it."));
-            return false;
-        }
-        next.xAxis = x;
-    } else if (axis == QStringLiteral("y")) {
-        const auto y = across(direction, next.zAxis);
-        if (length(y) < 0.5 || std::abs(dot(direction, next.zAxis)) > 0.9999) {
-            say(tr("That direction is along Z. Pick an edge that lies across it."));
-            return false;
-        }
-        next.xAxis = normalized(cross(y, next.zAxis));
+    const auto axis = axisIndex(axisName);
+    const auto kept = axisIndex(keptName);
+    if (length(direction) < 0.5 || axis < 0 || axis == kept) return std::nullopt;
+    std::array<Vector, 3> frame{datum.xAxis, datum.yAxis(), datum.zAxis};
+    const auto next = (axis + 1) % 3;
+    const auto last = (axis + 2) % 3;
+    if (kept >= 0) {
+        if (std::abs(dot(direction, frame[kept])) > 0.9999) return std::nullopt;
+        frame[axis] = across(direction, frame[kept]);
+        if (kept == next) frame[last] = normalized(cross(frame[axis], frame[next]));
+        else frame[next] = normalized(cross(frame[last], frame[axis]));
     } else {
-        // X stays where it was as far as it can, or else Y does.
-        const auto y = next.yAxis();
-        auto x = std::abs(dot(next.xAxis, direction)) < 0.999 ? across(next.xAxis, direction) : normalized(cross(y, direction));
-        next.zAxis = direction;
-        next.xAxis = across(x, direction);
+        // The next axis stays where it was as far as it can, or else the last one does.
+        const auto still = std::abs(dot(frame[next], direction)) < 0.999 ? frame[next] : cross(frame[last], direction);
+        frame[axis] = direction;
+        frame[next] = across(still, direction);
+        frame[last] = normalized(cross(frame[axis], frame[next]));
     }
-    setDatum(next);
+    datum.xAxis = frame[0];
+    datum.zAxis = frame[2];
+    return datum;
+}
+
+} // namespace
+
+QVariantMap AssemblyEditor::alignedDatum(const QString& axis, const QVector3D& direction, const QString& kept) const
+{
+    const auto next = aligned(datum(), axis, direction, kept);
+    if (!next) return {};
+    return {{QStringLiteral("x"), toVector3D(next->xAxis)}, {QStringLiteral("y"), toVector3D(next->yAxis())},
+            {QStringLiteral("z"), toVector3D(next->zAxis)}};
+}
+
+bool AssemblyEditor::alignDatum(const QString& axis, const QVector3D& direction, const QString& kept)
+{
+    const auto next = aligned(started(datum()), axis, direction, kept);
+    if (!next) {
+        say(tr("That direction is along the axis already set. Pick one that lies across it."));
+        return false;
+    }
+    setDatum(*next);
     return true;
 }
 

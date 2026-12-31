@@ -2281,10 +2281,10 @@ void QmlSmokeTest::inspectTreeRenamesAndDragsRows()
     QTRY_VERIFY(field() == nullptr);
     QCOMPARE(editor.displayName(QStringLiteral("p1")), QStringLiteral("Plate"));
 
-    const auto drag = [&](const QString& from, const QString& to, double down, const QString& side) {
+    const auto drag = [&](const QString& from, const QString& to, double down, const QString& side, int sideways = 0) {
         const auto start = at(from, 0.5);
         QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, start);
-        const auto end = at(to, down);
+        const auto end = at(to, down) + QPoint(sideways, 0);
         for (int step = 1; step <= 8; ++step) {
             QTest::mouseMove(&window, start + (end - start) * step / 8);
             QTest::qWait(15);
@@ -2296,6 +2296,24 @@ void QmlSmokeTest::inspectTreeRenamesAndDragsRows()
         if (shown != side) qWarning() << from << to << "showed" << shown << "expected" << side;
         return shown == side;
     };
+    // The rows on screen, top to bottom, are the tree's.
+    const auto rowsMatch = [&] {
+        QStringList expected;
+        const std::function<void(const QString&)> visit = [&](const QString& id) {
+            for (const auto& child : editor.edits().childrenOf(id)) { expected.append(child); visit(child); }
+        };
+        visit(QString{});
+        auto* view = findItemByObjectName(window.contentItem(), QStringLiteral("assemblyTree"));
+        for (int index = 0; index < expected.size(); ++index) {
+            auto* item = row(expected.at(index));
+            const auto held = view->property("model").value<QAbstractItemModel*>();
+            if (!item || !held || std::abs(item->y() - index * item->height()) > 0.5) {
+                qWarning() << "row" << index << "should be" << expected.at(index) << (item ? item->y() : -1.0);
+                return false;
+            }
+        }
+        return view->property("rows").toInt() == expected.size();
+    };
     const auto children = [&](const char* id) { return editor.edits().childrenOf(QLatin1String(id)).join(QLatin1Char(',')); };
     // Onto the sub-assembly's middle: into it. The two selected rows go together.
     controller.selectNodes({QStringLiteral("p1"), QStringLiteral("p2")}, QStringLiteral("p1"), false);
@@ -2303,6 +2321,7 @@ void QmlSmokeTest::inspectTreeRenamesAndDragsRows()
     QVERIFY(drag(QStringLiteral("p1"), QStringLiteral("sub"), 0.5, QStringLiteral("into")));
     QCOMPARE(children("root"), QStringLiteral("sub"));
     QCOMPARE(children("sub"), QStringLiteral("p3,p4,p1,p2"));
+    QTRY_VERIFY_WITH_TIMEOUT(rowsMatch(), 1000);
     // Between rows: a new order.
     controller.selectNode(QStringLiteral("p2"), false);
     QTest::qWait(50);
@@ -2339,6 +2358,55 @@ void QmlSmokeTest::inspectTreeRenamesAndDragsRows()
     const auto group = editor.edits().childrenOf(QStringLiteral("sub")).constFirst();
     QTRY_COMPARE_WITH_TIMEOUT(editor.displayName(group), QStringLiteral("r"), 3000);
     QCOMPARE(editor.edits().childrenOf(group).join(QLatin1Char(',')), QStringLiteral("p3,p4"));
+
+    // The gap at the end of a sub-assembly belongs to several levels: sideways picks one.
+    // root > sub > (group > p3, p4), p1, p2 to begin with.
+    QCOMPARE(children("sub"), group + QStringLiteral(",p1,p2"));
+    QTRY_VERIFY_WITH_TIMEOUT(rowsMatch(), 1000);
+    const auto alone = [&](const char* id) { controller.selectNode(QLatin1String(id), false); QTest::qWait(50); };
+    alone("p2");
+    QVERIFY(drag(QStringLiteral("p2"), QStringLiteral("p2"), 0.9, QStringLiteral("after"), -20));
+    QCOMPARE(children("root"), QStringLiteral("sub,p2"));
+    QCOMPARE(children("sub"), group + QStringLiteral(",p1"));
+    QTRY_VERIFY_WITH_TIMEOUT(rowsMatch(), 1000);
+    QVERIFY(drag(QStringLiteral("p2"), QStringLiteral("p1"), 0.9, QStringLiteral("after"), 20));
+    QCOMPARE(children("sub"), group + QStringLiteral(",p1,p2"));
+    QTRY_VERIFY_WITH_TIMEOUT(rowsMatch(), 1000);
+    // Straight down, a row keeps its level: after the group, not in it.
+    QVERIFY(drag(QStringLiteral("p2"), QStringLiteral("p4"), 0.9, QStringLiteral("after")));
+    QCOMPARE(children("sub"), group + QStringLiteral(",p2,p1"));
+    QTRY_VERIFY_WITH_TIMEOUT(rowsMatch(), 1000);
+    QVERIFY(drag(QStringLiteral("p1"), QStringLiteral("p4"), 0.9, QStringLiteral("after"), 24));
+    QCOMPARE(editor.edits().childrenOf(group).join(QLatin1Char(',')), QStringLiteral("p3,p4,p1"));
+
+    // While dragging: the line at its level, what it goes into outlined, and words for it.
+    alone("p2");
+    const auto from = at(QStringLiteral("p2"), 0.5);
+    const auto to = at(QStringLiteral("p3"), 0.9);
+    QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, from);
+    for (int step = 1; step <= 8; ++step) {
+        QTest::mouseMove(&window, from + (to - from) * step / 8);
+        QTest::qWait(15);
+    }
+    auto* line = findItemByObjectName(window.contentItem(), QStringLiteral("treeDropLine"));
+    QVERIFY(line && line->isVisible());
+    QCOMPARE(line->property("level").toInt(), 3);
+    QCOMPARE(findItemByObjectName(window.contentItem(), QStringLiteral("treeDropText"))->property("text").toString(), QStringLiteral("Into r"));
+    QVERIFY(findItemByObjectName(row(group), QStringLiteral("treeReceivingRow")) != nullptr);
+    // Esc: nothing moves, though the button is let go over a place to drop.
+    const auto before = children("sub");
+    QTest::keyClick(&window, Qt::Key_Escape);
+    QVERIFY(!line->isVisible());
+    QTest::mouseMove(&window, to + QPoint(2, 0));
+    QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, to);
+    QTest::qWait(50);
+    QCOMPARE(children("sub"), before);
+    // Into a closed one: it opens to show what arrived.
+    QVERIFY(QMetaObject::invokeMethod(tree, "collapse", Q_ARG(int, 2)));
+    QTest::qWait(50);
+    QVERIFY(drag(QStringLiteral("p2"), group, 0.5, QStringLiteral("into")));
+    QCOMPARE(editor.edits().childrenOf(group).join(QLatin1Char(',')), QStringLiteral("p3,p4,p1,p2"));
+    QTRY_VERIFY_WITH_TIMEOUT(row(QStringLiteral("p2")) != nullptr && tree->property("rows").toInt() == 7, 3000);
 }
 
 void QmlSmokeTest::theDatumIsPickedOnAFaceAndTyped()
@@ -2372,11 +2440,17 @@ void QmlSmokeTest::theDatumIsPickedOnAFaceAndTyped()
     QVERIFY(findItemByObjectName(panelItem, QStringLiteral("datumSummary"))->property("text").toString().contains(QStringLiteral("after turning")));
     QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumClear")), "clicked"));
     QVERIFY(!editor.datumSet());
-    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumYUp")), "clicked"));
+    QVERIFY(QMetaObject::invokeMethod(panel.get(), "useMethod", Q_ARG(QVariant, 2)));
+    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumTurn-x-minus")), "clicked"));
     QCOMPARE(editor.datumZ(), QVector3D(0, 1, 0));
+    // X, then Z reversed about it.
+    QVERIFY(QMetaObject::invokeMethod(panel.get(), "useMethod", Q_ARG(QVariant, 1)));
+    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumPickFirstReverse")), "clicked"));
+    QCOMPARE(editor.datumZ(), QVector3D(0, -1, 0));
+    QCOMPARE(editor.datumX(), QVector3D(1, 0, 0));
     editor.clearDatum();
 
-    // On the model: Z out of a tilted face, then the origin on it.
+    // On the model: the XY plane on a tilted face, then the origin on it.
     QQmlComponent viewportComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_INSPECT_QML_DIR) + QStringLiteral("/StepViewport.qml")));
     QVERIFY2(viewportComponent.isReady(), qPrintable(viewportComponent.errorString()));
     std::unique_ptr<QObject> object(viewportComponent.createWithInitialProperties({
@@ -2407,20 +2481,49 @@ void QmlSmokeTest::theDatumIsPickedOnAFaceAndTyped()
     QVERIFY(QMetaObject::invokeMethod(viewport, "fitCamera"));
     QTest::qWait(300);
     panel->setProperty("viewport", QVariant::fromValue(viewport));
-    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumPickZ")), "clicked"));
+    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumPickFirst")), "clicked"));
     QVERIFY(viewport->property("pickingPivot").toBool());
-    QCOMPARE(viewport->property("pivotPickPurpose").toString(), QStringLiteral("datumZ"));
+    QCOMPARE(viewport->property("pivotPickPurpose").toString(), QStringLiteral("datumPlane"));
+    // Hovering shows the datum it would give; nothing is set yet.
+    QTest::mouseMove(&window, QPoint(300, 290));
+    const auto shownZ = [&] { return viewport->property("datumFrame").value<QJSValue>().property(QStringLiteral("z")).toVariant().value<QVector3D>(); };
+    QTRY_VERIFY_WITH_TIMEOUT((shownZ() - QVector3D(0, -0.6F, 0.8F)).length() < 1e-3F, 3000);
+    QVERIFY(!editor.datumSet());
     QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(300, 290));
-    QTRY_VERIFY_WITH_TIMEOUT(!viewport->property("pickingPivot").toBool(), 3000);
+    // On to the axis in the plane.
+    QTRY_COMPARE_WITH_TIMEOUT(viewport->property("pivotPickPurpose").toString(), QStringLiteral("datumAxis"), 3000);
+    QCOMPARE(viewport->property("datumPickAxis").toString(), QStringLiteral("x"));
+    QCOMPARE(viewport->property("datumPickKept").toString(), QStringLiteral("z"));
+    // The face again: its normal is Z itself, so it cannot be X.
+    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(310, 290));
+    QVERIFY(viewport->property("pickingPivot").toBool());
+    QVERIFY(QMetaObject::invokeMethod(viewport, "cancelPivotPick"));
     QVERIFY2((editor.datumZ() - QVector3D(0, -0.6F, 0.8F)).length() < 1e-3F,
              qPrintable(QStringLiteral("%1 %2 %3").arg(editor.datumZ().x()).arg(editor.datumZ().y()).arg(editor.datumZ().z())));
     QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumPickOrigin")), "clicked"));
     QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(320, 290));
-    QTRY_VERIFY_WITH_TIMEOUT(!viewport->property("pickingPivot").toBool(), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.datumOrigin().isNull(), 3000);
+    QVERIFY(QMetaObject::invokeMethod(viewport, "cancelPivotPick"));
     const auto origin = editor.datumOrigin();
     QVERIFY(!origin.isNull());
     QVERIFY(std::abs(QVector3D::dotProduct(origin, QVector3D(0, -0.6F, 0.8F))) < 1e-2F);
     QVERIFY(controller.selectedNodeIds().isEmpty());
+    // Rotate: the rings turn the datum about its own axes, 90 degrees held as 90, one undo step.
+    QVERIFY(QMetaObject::invokeMethod(panel.get(), "useMethod", Q_ARG(QVariant, 2)));
+    QVERIFY(viewport->property("datumHandlesShown").toBool());
+    const auto evaluate = [&](const QString& code) { return QQmlExpression(qmlContext(viewport), viewport, code).evaluate(); };
+    const auto heldZ = editor.datumZ();
+    const auto heldX = editor.datumX();
+    evaluate(QStringLiteral("beginHandleDrag({kind: 'rotate', axis: 2}, 0, 0); handleDrag.mode = 'tangent'; handleDrag.tangentX = 10; handleDrag.tangentY = 0"));
+    // 10 px is a fifth of a radian: 78 px is 89.4 degrees.
+    evaluate(QStringLiteral("updateHandleDrag(78, 0, false)"));
+    QCOMPARE(editor.datumX(), heldX);
+    evaluate(QStringLiteral("endHandleDrag(true)"));
+    QVERIFY((editor.datumX() - QVector3D::crossProduct(heldZ, heldX)).length() < 1e-4F);
+    QVERIFY((editor.datumZ() - heldZ).length() < 1e-4F);
+    QVERIFY(editor.undo());
+    QCOMPARE(editor.datumX(), heldX);
+    QVERIFY(QMetaObject::invokeMethod(panel.get(), "useMethod", Q_ARG(QVariant, 0)));
     // An edit of the tree keeps the model on screen; another file takes it away.
     const auto models = [&] {
         QQmlExpression count(qmlContext(viewport), viewport, QStringLiteral("Object.keys(modelByNode).length"));
@@ -2430,7 +2533,7 @@ void QmlSmokeTest::theDatumIsPickedOnAFaceAndTyped()
     emit controller.treeEdited();
     QCOMPARE(models(), 1);
     // Closing the panel ends a pick that is still on.
-    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumPickX")), "clicked"));
+    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumPickSecond")), "clicked"));
     QVERIFY(viewport->property("pickingPivot").toBool());
     viewport->setProperty("datumToolActive", false);
     QVERIFY(!viewport->property("pickingPivot").toBool());

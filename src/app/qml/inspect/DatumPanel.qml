@@ -44,11 +44,78 @@ Rectangle {
         if (text === formatted(component3(angles, axis), 3)) return
         taskController.setDatumAngles(axis === 0 ? value : angles.x, axis === 1 ? value : angles.y, axis === 2 ? value : angles.z)
     }
-    function togglePick(purpose) {
-        if (!viewport) return
-        if (picking === purpose) viewport.cancelPivotPick()
-        else viewport.beginDatumPick(purpose)
+
+    // How the axes are given, as CAD tools have it: two axes, a plane and an axis in it, or by
+    // turning the datum there is. The first of the two is exactly as picked; the second is
+    // squared to it, and the third follows by the right-hand rule.
+    readonly property int twoAxes: 0
+    readonly property int planeAndAxis: 1
+    readonly property int turning: 2
+    property int method: twoAxes
+    readonly property var pairs: method === planeAndAxis
+        ? [{ first: "z", second: "x" }, { first: "z", second: "y" }, { first: "x", second: "y" },
+           { first: "x", second: "z" }, { first: "y", second: "z" }, { first: "y", second: "x" }]
+        : [{ first: "x", second: "y" }, { first: "z", second: "x" }, { first: "y", second: "z" },
+           { first: "y", second: "x" }, { first: "x", second: "z" }, { first: "z", second: "y" }]
+    property int pairIndex: 0
+    readonly property var pair: pairs[pairIndex]
+    readonly property string third: "xyz".replace(pair.first, "").replace(pair.second, "")
+    // Which steps have been picked: origin, first, second.
+    property var picked: [false, false, false]
+    function mark(step, done) {
+        const next = picked.slice()
+        next[step] = done
+        picked = next
     }
+    function planeName(axis) { return axis === "x" ? "YZ" : axis === "y" ? "ZX" : "XY" }
+    function axisTint(axis) {
+        return !theme ? "transparent" : axis === "x" ? theme.axisX : axis === "y" ? theme.axisY : theme.axisZ
+    }
+    function useMethod(index) {
+        if (viewport && step >= 0) viewport.cancelPivotPick()
+        method = index
+        pairIndex = 0
+        picked = [picked[0], false, false]
+    }
+    function usePair(index) {
+        if (viewport && step >= 0) viewport.cancelPivotPick()
+        pairIndex = index
+        picked = [picked[0], false, false]
+    }
+    // The step whose click the model is waiting for, or -1.
+    readonly property int step: picking === "datumOrigin" ? 0
+        : picking === "datumPlane" ? 1
+        : picking === "datumAxis" ? (viewport.datumPickAxis === pair.first ? 1 : 2) : -1
+    function beginStep(index) {
+        if (index === 0) viewport.beginDatumPick("datumOrigin")
+        else if (index === 1) viewport.beginDatumPick(method === planeAndAxis ? "datumPlane" : "datumAxis", pair.first, "")
+        else viewport.beginDatumPick("datumAxis", pair.second, pair.first)
+    }
+    function toggleStep(index) {
+        if (!viewport) return
+        if (step === index) viewport.cancelPivotPick()
+        else beginStep(index)
+    }
+    Connections {
+        target: root.viewport
+        ignoreUnknownSignals: true
+        // On to the next step that has not been done, as a CAD tool's dialog does.
+        function onDatumPicked(purpose, axis) {
+            const done = purpose === "datumOrigin" ? 0 : axis === root.pair.first ? 1 : 2
+            root.mark(done, true)
+            if (root.method === root.turning) return
+            for (let index = done + 1; index < 3; ++index) if (!root.picked[index]) return root.beginStep(index)
+        }
+    }
+    Binding {
+        target: root.viewport
+        property: "datumHandles"
+        value: root.method === root.turning
+        when: root.viewport !== null && root.viewport.datumHandles !== undefined
+        restoreMode: Binding.RestoreNone
+    }
+    // The angle the turn buttons take.
+    property real turnBy: 90
 
     implicitWidth: 340
     implicitHeight: content.implicitHeight + 32
@@ -70,13 +137,66 @@ Rectangle {
         color: root.subduedForeground
         font.pixelSize: root.theme ? root.theme.fontCaption : 11
     }
-    component PickButton: ThemedButton {
-        property string purpose
-        theme: root.theme
+    // One thing to pick: its number, what it is, the button, and the other way round.
+    component StepRow: RowLayout {
+        id: stepRow
+        property int index
+        property string label
+        property color tint: root.foreground
+        property string buttonName
+        property string buttonText
+        property string hint
+        signal reversed()
+        property bool reversible: false
         Layout.fillWidth: true
-        enabled: root.viewport !== null
-        selectedAppearance: root.picking === purpose
-        onClicked: root.togglePick(purpose)
+        spacing: 6
+        Rectangle {
+            Layout.preferredWidth: 18
+            Layout.preferredHeight: 18
+            radius: 9
+            readonly property bool done: root.picked[stepRow.index]
+            color: !root.theme ? "transparent" : done || root.step === stepRow.index ? root.theme.accent : root.theme.surfaceSubtle
+            border.color: root.theme ? (done || root.step === stepRow.index ? root.theme.accent : root.theme.border) : "transparent"
+            Label {
+                anchors.centerIn: parent
+                visible: !parent.done
+                text: stepRow.index + 1
+                font.pixelSize: root.theme ? root.theme.fontCaption : 11
+                color: root.theme && root.step === stepRow.index ? root.theme.accentForeground : root.subduedForeground
+            }
+            ToolIcon {
+                anchors.centerIn: parent
+                visible: parent.done
+                width: 12
+                height: 12
+                name: "check"
+                color: root.theme ? root.theme.accentForeground : "transparent"
+            }
+        }
+        Label {
+            Layout.preferredWidth: 58
+            text: stepRow.label
+            font.bold: true
+            color: stepRow.tint
+        }
+        ThemedButton {
+            objectName: stepRow.buttonName
+            theme: root.theme
+            Layout.fillWidth: true
+            enabled: root.viewport !== null
+            selectedAppearance: root.step === stepRow.index
+            text: root.step === stepRow.index ? qsTr("Click on the model…") : stepRow.buttonText
+            onClicked: root.toggleStep(stepRow.index)
+            ThemedToolTip { theme: root.theme; text: stepRow.hint; visible: parent.hovered && stepRow.hint.length > 0 }
+        }
+        ThemedButton {
+            objectName: stepRow.buttonName + "Reverse"
+            theme: root.theme
+            visible: stepRow.reversible
+            text: qsTr("Reverse")
+            onClicked: stepRow.reversed()
+            ThemedToolTip { theme: root.theme; text: qsTr("Point it the other way"); visible: parent.hovered }
+        }
     }
     // Three fields, X, Y and Z, showing `values` until typed into.
     component AxisFields: RowLayout {
@@ -140,7 +260,13 @@ Rectangle {
         }
 
         SectionTitle { text: qsTr("Origin (%1)").arg(root.unit) }
-        PickButton { objectName: "datumPickOrigin"; purpose: "datumOrigin"; text: qsTr("Pick origin") }
+        StepRow {
+            index: 0
+            label: qsTr("Origin")
+            buttonName: "datumPickOrigin"
+            buttonText: qsTr("Pick point")
+            hint: qsTr("A corner, an edge's middle, a hole's centre or a point on a face")
+        }
         AxisFields {
             fieldName: "datumOriginField"
             suffix: qsTr("Origin")
@@ -149,49 +275,118 @@ Rectangle {
             onTyped: function(axis, text) { root.typeOrigin(axis, text) }
         }
 
-        SectionTitle { text: qsTr("Orientation") }
-        RowLayout {
+        SectionTitle { text: qsTr("Axes") }
+        ThemedSegmentedControl {
+            objectName: "datumMethodSwitch"
+            theme: root.theme
             Layout.fillWidth: true
-            spacing: 6
-            PickButton {
-                objectName: "datumPickZ"
-                purpose: "datumZ"
-                text: qsTr("Z from a face")
-                ThemedToolTip { theme: root.theme; text: qsTr("Z points out of the face, or along the edge or axis, you click"); visible: parent.hovered }
-            }
-            PickButton {
-                objectName: "datumPickX"
-                purpose: "datumX"
-                text: qsTr("X from an edge")
-                ThemedToolTip { theme: root.theme; text: qsTr("X follows the edge, axis or face you click, square to Z"); visible: parent.hovered }
-            }
+            model: [qsTr("Two axes"), qsTr("Plane + axis"), qsTr("Rotate")]
+            currentIndex: root.method
+            Accessible.name: qsTr("How to define the axes")
+            onActivated: function(index) { root.useMethod(index) }
+        }
+        ThemedComboBox {
+            objectName: "datumPairBox"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: root.method !== root.turning
+            model: root.pairs.map(function(pair) {
+                const second = pair.second.toUpperCase()
+                return root.method === root.planeAndAxis ? qsTr("%1 plane, then %2 axis").arg(root.planeName(pair.first)).arg(second)
+                                                         : qsTr("%1 axis, then %2 axis").arg(pair.first.toUpperCase()).arg(second)
+            })
+            currentIndex: root.pairIndex
+            Accessible.name: qsTr("Which axes to pick")
+            onActivated: function(index) { root.usePair(index) }
+        }
+        StepRow {
+            visible: root.method !== root.turning
+            index: 1
+            label: root.method === root.planeAndAxis ? qsTr("%1 plane").arg(root.planeName(root.pair.first))
+                                                     : qsTr("%1 axis").arg(root.pair.first.toUpperCase())
+            tint: root.axisTint(root.pair.first)
+            buttonName: "datumPickFirst"
+            buttonText: root.method === root.planeAndAxis ? qsTr("Pick face") : qsTr("Pick line")
+            hint: root.method === root.planeAndAxis ? qsTr("A flat face: %1 points out of it").arg(root.pair.first.toUpperCase())
+                                                    : qsTr("A straight edge, a round face's axis, or a flat face for its normal")
+            reversible: true
+            // About the second axis, so that one stays.
+            onReversed: root.taskController.turnDatum(root.pair.second, 180)
+        }
+        StepRow {
+            visible: root.method !== root.turning
+            index: 2
+            label: qsTr("%1 axis").arg(root.pair.second.toUpperCase())
+            tint: root.axisTint(root.pair.second)
+            buttonName: "datumPickSecond"
+            buttonText: qsTr("Pick line")
+            hint: qsTr("A straight edge, a round face's axis, or a flat face for its normal. Squared to %1.").arg(root.pair.first.toUpperCase())
+            reversible: true
+            onReversed: root.taskController.turnDatum(root.pair.first, 180)
+        }
+        Hint {
+            visible: root.method !== root.turning
+            text: qsTr("%1 follows from the other two (right-hand rule).").arg(root.third.toUpperCase())
+        }
+
+        Hint {
+            visible: root.method === root.turning
+            text: qsTr("Drag a ring on the model to turn the datum, or an arrow to move it. Hold Shift for in-between values. Or turn it here:")
         }
         RowLayout {
+            visible: root.method === root.turning
             Layout.fillWidth: true
             spacing: 6
-            ThemedButton {
-                objectName: "datumYUp"
+            Label { text: qsTr("Turn by"); color: root.foreground }
+            ThemedTextField {
+                objectName: "datumTurnBy"
                 theme: root.theme
                 Layout.fillWidth: true
-                text: qsTr("Y up → Z up")
-                onClicked: root.taskController.turnDatum("x", -90)
+                text: root.formatted(root.turnBy, 3)
+                selectByMouse: true
+                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                Accessible.name: qsTr("Turn by, in degrees")
+                onEditingFinished: {
+                    const value = Number(text)
+                    if (text.length > 0 && Number.isFinite(value) && value !== 0) root.turnBy = Math.abs(value)
+                    text = Qt.binding(function() { return root.formatted(root.turnBy, 3) })
+                }
             }
-            ThemedButton {
-                theme: root.theme
+            Label { text: "°"; color: root.foreground }
+        }
+        Repeater {
+            model: ["x", "y", "z"]
+            delegate: RowLayout {
+                id: turnRow
+                required property string modelData
+                visible: root.method === root.turning
                 Layout.fillWidth: true
-                text: qsTr("Flip Z")
-                onClicked: root.taskController.turnDatum("x", 180)
-            }
-            ThemedButton {
-                theme: root.theme
-                Layout.fillWidth: true
-                text: qsTr("Turn 90°")
-                onClicked: root.taskController.turnDatum("z", 90)
-                ThemedToolTip { theme: root.theme; text: qsTr("Turn X and Y a quarter turn about Z"); visible: parent.hovered }
+                spacing: 6
+                Label {
+                    Layout.preferredWidth: 64
+                    text: qsTr("About %1").arg(turnRow.modelData.toUpperCase())
+                    font.bold: true
+                    color: root.axisTint(turnRow.modelData)
+                }
+                Repeater {
+                    model: [-1, 1]
+                    delegate: ThemedButton {
+                        required property int modelData
+                        objectName: "datumTurn-" + turnRow.modelData + (modelData < 0 ? "-minus" : "-plus")
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        text: (modelData < 0 ? "−" : "+") + root.formatted(root.turnBy, 3) + "°"
+                        onClicked: root.taskController.turnDatum(turnRow.modelData, modelData * root.turnBy)
+                    }
+                }
             }
         }
-        Hint { text: qsTr("Or type how the axes turn, in degrees about X, then Y, then Z:") }
+        Hint {
+            visible: root.method === root.turning
+            text: qsTr("Turned from the file's axes, about X, then Y, then Z:")
+        }
         AxisFields {
+            visible: root.method === root.turning
             fieldName: "datumAngleField"
             suffix: qsTr("Turn about")
             values: root.taskController ? root.taskController.datumAngles : Qt.vector3d(0, 0, 0)
@@ -255,7 +450,10 @@ Rectangle {
             Layout.fillWidth: true
             enabled: root.datumSet
             text: qsTr("Clear datum")
-            onClicked: root.taskController.clearDatum()
+            onClicked: {
+                root.taskController.clearDatum()
+                root.picked = [false, false, false]
+            }
         }
     }
 }

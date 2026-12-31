@@ -354,6 +354,7 @@ Item {
     }
 
     function handleAxis(axis) {
+        if (datumHandlesShown) return axis === 0 ? datumFrame.x : axis === 1 ? datumFrame.y : datumFrame.z
         const local = axis === 0 ? Qt.vector3d(1, 0, 0) : axis === 1 ? Qt.vector3d(0, 1, 0) : Qt.vector3d(0, 0, 1)
         return handleFrame.times(local)
     }
@@ -395,26 +396,64 @@ Item {
         return true
     }
 
-    // ... and for the export datum (#46): "datumOrigin" takes a point, "datumZ" and "datumX"
-    // the direction of a flat face, a straight edge or an axis.
+    // ... and for the export datum (#46): "datumOrigin" takes a point; "datumAxis" the
+    // direction of a straight edge, a round face's axis or a flat face, for `datumPickAxis`
+    // while `datumPickKept` stays still; "datumPlane" only a flat face, whose normal it is.
     property bool datumToolActive: false
-    onDatumToolActiveChanged: if (!datumToolActive && pickingDatum) cancelPivotPick()
+    onDatumToolActiveChanged: {
+        if (datumToolActive) return
+        if (pickingDatum) cancelPivotPick()
+        datumHandles = false
+    }
     readonly property bool pickingDatum: pickingPivot && pivotPickPurpose.startsWith("datum")
+    property string datumPickAxis: ""
+    property string datumPickKept: ""
     readonly property QtObject assemblyEditor: controller && controller.assemblyEditor ? controller.assemblyEditor : null
-    function beginDatumPick(purpose) {
+    // A click defined that much of the datum.
+    signal datumPicked(string purpose, string axis)
+    function beginDatumPick(purpose, axis, kept) {
         if (!assemblyEditor) return
+        datumPickAxis = axis || ""
+        datumPickKept = kept || ""
+        datumPreview = null
         pivotPickPurpose = purpose
         pickingPivot = true
     }
+
+    // The datum as shown: as it is, or as the click or drag under way would leave it.
+    property var datumPreview: null
+    readonly property var datumFrame: datumPreview !== null ? datumPreview
+        : assemblyEditor ? { origin: assemblyEditor.datumOrigin, x: assemblyEditor.datumX, y: assemblyEditor.datumY, z: assemblyEditor.datumZ }
+                         : { origin: Qt.vector3d(0, 0, 0), x: Qt.vector3d(1, 0, 0), y: Qt.vector3d(0, 1, 0), z: Qt.vector3d(0, 0, 1) }
+    function datumCopy() {
+        const copy = function(v) { return Qt.vector3d(v.x, v.y, v.z) }
+        const editor = assemblyEditor
+        return { origin: copy(editor.datumOrigin), x: copy(editor.datumX), y: copy(editor.datumY), z: copy(editor.datumZ) }
+    }
+    // Rings to turn the datum and arrows to move it, as the exploded view has for parts.
+    property bool datumHandles: false
+    readonly property bool datumHandlesShown: datumHandles && datumShown && !pickingPivot
+    onDatumHandlesShownChanged: {
+        if (datumHandlesShown) return
+        if (handleDrag && handleDrag.datum) endHandleDrag(false)
+        handleHover = null
+    }
+
     function datumCandidateAt(hit) {
         const wantsPoint = pivotPickPurpose === "datumOrigin"
         const pick = measureCandidateAt(hit, false, wantsPoint ? 0 : 4)
-        if (!pick || !pick.info) return null
+        if (!pick || !pick.info || !assemblyEditor) return null
         const info = pick.info
+        const nodeId = hit.objectHit.nodeId
+        const preview = datumCopy()
         info.eligible = true
         info.reason = ""
         if (wantsPoint) {
+            // The datum is on the assembled model, wherever the exploded view has the part.
+            const point = info.point !== undefined ? info.point : hit.scenePosition
+            preview.origin = explode ? explode.assembledPoint(nodeId, point) : point
             info.detail = qsTr("Origin here")
+            pick.datum = preview
             return pick
         }
         let direction = null
@@ -422,15 +461,36 @@ Item {
             // Out of the part, whichever way the face's own plane is written.
             direction = info.planeNormal
             if (info.normal !== undefined && info.normal.dotProduct(direction) < 0) direction = direction.times(-1)
-        } else if (info.linear === true) {
-            direction = info.direction
-        } else if (info.kind === "axis") {
-            direction = info.axis
+        } else if (pivotPickPurpose === "datumAxis") {
+            if (info.linear === true) direction = info.direction
+            else if (info.kind === "axis") direction = info.axis
         }
+        const letter = datumPickAxis.toUpperCase()
         info.eligible = direction !== null && direction !== undefined && direction.length() > 0
-        info.reason = info.eligible ? "" : qsTr("Pick a flat face, a straight edge or a round face's axis.")
-        info.detail = !info.eligible ? "" : pivotPickPurpose === "datumZ" ? qsTr("Z points this way") : qsTr("X points this way")
-        pick.direction = info.eligible ? direction : null
+        info.detail = ""
+        if (!info.eligible) {
+            info.reason = pivotPickPurpose === "datumPlane" ? qsTr("Pick a flat face.")
+                                                            : qsTr("Pick a straight edge, a round face's axis or a flat face.")
+            return pick
+        }
+        direction = explode ? explode.assembledDirection(nodeId, direction) : direction
+        // An edge runs both ways: the way nearer to where the axis points now. Reverse turns it.
+        const now = datumPickAxis === "x" ? preview.x : datumPickAxis === "y" ? preview.y : preview.z
+        if (info.kind !== "face" && direction.dotProduct(now) < -1e-6) direction = direction.times(-1)
+        const next = assemblyEditor.alignedDatum(datumPickAxis, direction, datumPickKept)
+        if (next.x === undefined) {
+            info.eligible = false
+            info.reason = qsTr("This runs along %1. Pick one that lies across it.").arg(datumPickKept.toUpperCase())
+            return pick
+        }
+        preview.x = next.x
+        preview.y = next.y
+        preview.z = next.z
+        pick.direction = direction
+        pick.datum = preview
+        info.detail = pivotPickPurpose === "datumPlane"
+                ? qsTr("%1 plane here").arg(datumPickAxis === "x" ? "YZ" : datumPickAxis === "y" ? "ZX" : "XY")
+                : qsTr("%1 along this").arg(letter)
         return pick
     }
     function pickDatumAt(x, y) {
@@ -438,23 +498,19 @@ Item {
         if (!hit.objectHit || !hit.objectHit.nodeId || !hit.scenePosition || !assemblyEditor) return false
         const pick = datumCandidateAt(hit)
         if (!pick || !pick.info.eligible) return false
-        // The datum is on the assembled model, wherever the exploded view has the part.
-        const nodeId = hit.objectHit.nodeId
-        if (pivotPickPurpose === "datumOrigin") {
-            const point = pick.info.point !== undefined ? pick.info.point : hit.scenePosition
-            const at = explode ? explode.assembledPoint(nodeId, point) : point
-            assemblyEditor.setDatumOrigin(at.x, at.y, at.z)
-        } else {
-            const direction = explode ? explode.assembledDirection(nodeId, pick.direction) : pick.direction
-            // Refused, and says why, when X would lie along Z: pick again.
-            if (!assemblyEditor.alignDatum(pivotPickPurpose === "datumZ" ? "z" : "x", direction)) return false
-        }
+        const purpose = pivotPickPurpose
+        const axis = datumPickAxis
+        const kept = datumPickKept
         cancelPivotPick()
+        if (purpose === "datumOrigin") assemblyEditor.setDatumOrigin(pick.datum.origin.x, pick.datum.origin.y, pick.datum.origin.z)
+        else assemblyEditor.alignDatum(axis, pick.direction, kept)
+        datumPicked(purpose, axis)
         return true
     }
 
     function cancelPivotPick() {
         pickingPivot = false
+        datumPreview = null
         pivotPickPurpose = "pivot"
         if (!measurementActive) showHoverTopology(null)
     }
@@ -648,9 +704,9 @@ Item {
 
     // The handles as drawn on screen, for hit-testing and dragging.
     function handleLayout() {
-        if (!handlesShown) return null
-        const centre = handleCentre
-        const length = handleLength
+        if (!handlesShown && !datumHandlesShown) return null
+        const centre = datumHandlesShown ? datumFrame.origin : handleCentre
+        const length = datumHandlesShown ? datumLength : handleLength
         const radius = length * 0.72
         const layout = { centre: screenPoint(centre), tips: [], rings: [], ringPoints: [] }
         for (let axis = 0; axis < 3; ++axis) {
@@ -676,7 +732,7 @@ Item {
     }
 
     function updateHandleHover(x, y) {
-        const hit = handlesShown ? handleAt(x, y) : null
+        const hit = handlesShown || datumHandlesShown ? handleAt(x, y) : null
         const same = hit && handleHover && hit.kind === handleHover.kind && hit.axis === handleHover.axis
         if (!same && (hit || handleHover)) handleHover = hit
         return hit !== null
@@ -689,9 +745,11 @@ Item {
         // handle's centre and frame move with the parts as they turn. Turning about a pivot
         // that followed each step flung the parts off, further the further the drag went.
         const copy = function(vector) { return Qt.vector3d(vector.x, vector.y, vector.z) }
+        const datum = datumHandlesShown
+        const handleSize = datum ? datumLength : handleLength
         const axis = copy(handleAxis(hit.axis))
-        const centre = copy(handleCentre)
-        const drag = { kind: hit.kind, axis: hit.axis, axisVector: axis, startX: x, startY: y, centre: centre,
+        const centre = copy(datum ? datumFrame.origin : handleCentre)
+        const drag = { datum: datum, kind: hit.kind, axis: hit.axis, axisVector: axis, startX: x, startY: y, centre: centre,
                        centreScreen: layout.centre, value: 0 }
         if (hit.kind === "free") {
             // In the plane of the screen through the handle, at the scale it is drawn at.
@@ -701,7 +759,7 @@ Item {
         } else if (hit.kind === "move") {
             drag.axisX = layout.tips[hit.axis].x - layout.centre.x
             drag.axisY = layout.tips[hit.axis].y - layout.centre.y
-            drag.millimetres = handleLength * 0.98
+            drag.millimetres = handleSize * 0.98
         } else {
             // A ring seen face-on turns with the pointer's angle about the centre. Seen
             // edge-on that angle means nothing, so the drag follows the ring's tangent where
@@ -723,7 +781,7 @@ Item {
                     if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; nearest = index }
                 }
                 const grabbed = layout.ringPoints[hit.axis][nearest]
-                const radius = handleLength * 0.72
+                const radius = handleSize * 0.72
                 const tangent = axis.crossProduct(grabbed.minus(centre)).normalized()
                 const ahead = screenPoint(grabbed.plus(tangent.times(radius * 0.2)))
                 const here = screenPoint(grabbed)
@@ -745,23 +803,45 @@ Item {
                 }
             }
         }
-        explode.beginInteraction(handleNodeIds)
-        if (!explode.interacting) return false
+        if (datum) {
+            drag.from = datumCopy()
+        } else {
+            explode.beginInteraction(handleNodeIds)
+            if (!explode.interacting) return false
+        }
         handleDrag = drag
         handleReadoutPosition = Qt.point(x, y)
         handleReadout = ""
         return true
     }
 
+    // A datum's drag shows where it would be; letting go puts it there. Whole millimetres and
+    // degrees, held a little at every 45: Shift for in between.
+    function snapDatum(value, turn, free) {
+        if (free) return value
+        const nearest = Math.round(value / 45) * 45
+        return turn && Math.abs(value - nearest) < 3 ? nearest : Math.round(value)
+    }
+    function previewDatumMove(drag, travel) {
+        datumPreview = { origin: drag.from.origin.plus(travel), x: drag.from.x, y: drag.from.y, z: drag.from.z }
+    }
+    function previewDatumTurn(drag, degrees) {
+        const half = degrees * Math.PI / 360
+        const about = drag.axisVector.times(Math.sin(half))
+        const turn = Qt.quaternion(Math.cos(half), about.x, about.y, about.z)
+        datumPreview = { origin: drag.from.origin, x: turn.times(drag.from.x), y: turn.times(drag.from.y), z: turn.times(drag.from.z) }
+    }
+
     function updateHandleDrag(x, y, free) {
         const drag = handleDrag
         if (!drag || !explode) return
+        const snapMove = function(value) { return drag.datum ? snapDatum(value, false, free) : explode.snapTranslation(value, free) }
         if (drag.kind === "free") {
             const travel = handleMath.screenPlaneTravel(x - drag.startX, y - drag.startY, drag.right, drag.up, drag.worldPerPixel)
             // Snapping steps each axis on its own, so a free move still lands on round numbers.
-            const snapped = Qt.vector3d(explode.snapTranslation(travel.x, free), explode.snapTranslation(travel.y, free),
-                                        explode.snapTranslation(travel.z, free))
-            explode.previewTranslation(snapped)
+            const snapped = Qt.vector3d(snapMove(travel.x), snapMove(travel.y), snapMove(travel.z))
+            if (drag.datum) previewDatumMove(drag, snapped)
+            else explode.previewTranslation(snapped)
             const digits = function(value) { return value.toFixed(Math.abs(value) < 10 ? 2 : 1) }
             handleReadout = qsTr("X %1  Y %2  Z %3 mm").arg(digits(snapped.x)).arg(digits(snapped.y)).arg(digits(snapped.z))
             handleReadoutPosition = Qt.point(x, y)
@@ -770,8 +850,9 @@ Item {
         const axis = drag.axisVector
         if (drag.kind === "move") {
             const travel = handleMath.axisTravel(x - drag.startX, y - drag.startY, drag.axisX, drag.axisY, drag.millimetres)
-            const snapped = explode.snapTranslation(travel, free)
-            explode.previewTranslation(axis.times(snapped))
+            const snapped = snapMove(travel)
+            if (drag.datum) previewDatumMove(drag, axis.times(snapped))
+            else explode.previewTranslation(axis.times(snapped))
             drag.value = snapped
             handleReadout = qsTr("%1 mm").arg(snapped.toFixed(Math.abs(snapped) < 10 ? 2 : 1))
         } else {
@@ -788,8 +869,9 @@ Item {
             } else {
                 degrees = handleMath.axisTravel(x - drag.startX, y - drag.startY, drag.tangentX, drag.tangentY, 0.2) * 180 / Math.PI
             }
-            const snapped = explode.snapRotation(degrees, free)
-            explode.previewRotation(axis, snapped, drag.centre)
+            const snapped = drag.datum ? snapDatum(degrees, true, free) : explode.snapRotation(degrees, free)
+            if (drag.datum) previewDatumTurn(drag, snapped)
+            else explode.previewRotation(axis, snapped, drag.centre)
             drag.value = snapped
             handleReadout = qsTr("%1°").arg(snapped.toFixed(1))
         }
@@ -798,7 +880,15 @@ Item {
 
     function endHandleDrag(commit) {
         if (!handleDrag) return
-        if (explode) {
+        if (handleDrag.datum) {
+            const drag = handleDrag
+            const at = datumPreview
+            datumPreview = null
+            if (commit && at !== null) {
+                if (drag.kind === "rotate") assemblyEditor.turnDatum(["x", "y", "z"][drag.axis], drag.value)
+                else assemblyEditor.setDatumOrigin(at.origin.x, at.origin.y, at.origin.z)
+            }
+        } else if (explode) {
             if (commit) explode.commitInteraction()
             else explode.cancelInteraction()
         }
@@ -2182,6 +2272,7 @@ Item {
     }
 
     function showHoverTopology(pick) {
+        if (root.pickingDatum) root.datumPreview = pick && pick.datum !== undefined ? pick.datum : null
         const same = pick && root.hoverTopology && pick.sourceGeometry === root.hoverTopology.sourceGeometry
                 && pick.topologyId === root.hoverTopology.topologyId && pick.entityKind === root.hoverTopology.entityKind
         root.hoverTopology = pick
@@ -2763,7 +2854,7 @@ Item {
     // often inside a part or in a hole.
     readonly property bool datumShown: datumToolActive && assemblyEditor !== null && !presentationOnly && !captureUiHidden
                                        && hasSceneBounds
-    readonly property real datumLength: datumShown ? worldPerPixelAt(assemblyEditor.datumOrigin) * 84 : 1
+    readonly property real datumLength: datumShown ? worldPerPixelAt(datumFrame.origin) * handlePixels : 1
     View3D {
         id: datumView
         objectName: "datumView"
@@ -2804,16 +2895,34 @@ Item {
             centreColor: root.theme ? root.theme.muted : "transparent"
         }
         DatumTriad {
+            id: datumTriad
             objectName: "datumTriad"
-            position: root.assemblyEditor ? root.assemblyEditor.datumOrigin : Qt.vector3d(0, 0, 0)
-            xAxis: root.assemblyEditor ? root.assemblyEditor.datumX : Qt.vector3d(1, 0, 0)
-            yAxis: root.assemblyEditor ? root.assemblyEditor.datumY : Qt.vector3d(0, 1, 0)
-            zAxis: root.assemblyEditor ? root.assemblyEditor.datumZ : Qt.vector3d(0, 0, 1)
+            position: root.datumFrame.origin
+            xAxis: root.datumFrame.x
+            yAxis: root.datumFrame.y
+            zAxis: root.datumFrame.z
             length: root.datumLength
+            planes: true
+            activePlane: root.pivotPickPurpose === "datumPlane" ? ["x", "y", "z"].indexOf(root.datumPickAxis) : -1
+            arrows: !root.datumHandlesShown
             xColor: root.theme ? root.theme.axisX : "transparent"
             yColor: root.theme ? root.theme.axisY : "transparent"
             zColor: root.theme ? root.theme.axisZ : "transparent"
             centreColor: root.theme ? root.theme.foreground : "transparent"
+        }
+        ExplodeHandle {
+            objectName: "datumHandle"
+            visible: root.datumHandlesShown
+            position: root.datumFrame.origin
+            rotation: datumTriad.frame
+            length: root.datumLength
+            xColor: datumTriad.xColor
+            yColor: datumTriad.yColor
+            zColor: datumTriad.zColor
+            centreColor: datumTriad.centreColor
+            activeColor: root.theme && root.theme.handleActive !== undefined ? root.theme.handleActive : "transparent"
+            activeKind: root.handleDrag ? root.handleDrag.kind : root.handleHover ? root.handleHover.kind : ""
+            activeAxis: root.handleDrag ? root.handleDrag.axis : root.handleHover ? root.handleHover.axis : -1
         }
     }
     Repeater {
@@ -2822,10 +2931,10 @@ Item {
             required property int index
             readonly property point at: {
                 const revision = navigation.revision
-                const editor = root.assemblyEditor
-                if (!editor || revision < 0 || datumView.width <= 0) return Qt.point(-100, -100)
-                const axis = index === 0 ? editor.datumX : index === 1 ? editor.datumY : editor.datumZ
-                const tip = datumView.mapFrom3DScene(editor.datumOrigin.plus(axis.times(root.datumLength * 1.14)))
+                const datum = root.datumFrame
+                if (revision < 0 || datumView.width <= 0 || datumView.height <= 0) return Qt.point(-100, -100)
+                const axis = index === 0 ? datum.x : index === 1 ? datum.y : datum.z
+                const tip = datumView.mapFrom3DScene(datum.origin.plus(axis.times(root.datumLength * 1.14)))
                 return Qt.point(tip.x, tip.y)
             }
             x: at.x - width / 2
@@ -3019,8 +3128,8 @@ Item {
             text: root.sectionPlanePicking ? qsTr("Click a flat face, or a round one for its axis, to section along it  ·  Esc to cancel")
                 : root.pivotPickPurpose === "anchor" ? qsTr("Click where the explode line starts: a corner, a hole's centre or an axis  ·  Esc to cancel")
                 : root.pivotPickPurpose === "datumOrigin" ? qsTr("Click the new origin: a corner, an edge's middle, a hole's centre or a point on a face  ·  Esc to cancel")
-                : root.pivotPickPurpose === "datumZ" ? qsTr("Click a flat face, a straight edge or a round face for Z  ·  Esc to cancel")
-                : root.pivotPickPurpose === "datumX" ? qsTr("Click a straight edge, a round face or a flat face for X  ·  Esc to cancel")
+                : root.pivotPickPurpose === "datumPlane" ? qsTr("Click a flat face for the %1 plane  ·  Esc to cancel").arg(root.datumPickAxis === "x" ? "YZ" : root.datumPickAxis === "y" ? "ZX" : "XY")
+                : root.pivotPickPurpose === "datumAxis" ? qsTr("Click a straight edge, a round face or a flat face for the %1 axis  ·  Esc to cancel").arg(root.datumPickAxis.toUpperCase())
                 : qsTr("Click a point on a part to move the handle there  ·  Esc to cancel")
             color: root.theme ? root.theme.foreground : "transparent"
         }
@@ -3149,7 +3258,7 @@ Item {
             holdConsumed = false
             if (root.touchInput && mouse.button === Qt.LeftButton) holdTimer.restart()
             // A press on a handle drags the selection instead of the view.
-            if (mouse.button === Qt.LeftButton && root.handlesShown) {
+            if (mouse.button === Qt.LeftButton && (root.handlesShown || root.datumHandlesShown)) {
                 const handle = root.handleAt(mouse.x, mouse.y)
                 if (handle && root.beginHandleDrag(handle, mouse.x, mouse.y)) {
                     navigation.clearPendingOrbitPivot()
@@ -3167,7 +3276,7 @@ Item {
                 return
             }
             if (pressButton === Qt.NoButton) {
-                if (root.handlesShown && root.updateHandleHover(mouse.x, mouse.y)) {
+                if ((root.handlesShown || root.datumHandlesShown) && root.updateHandleHover(mouse.x, mouse.y)) {
                     if (root.hoveredNodeId !== "") root.hoveredNodeId = ""
                     return
                 }

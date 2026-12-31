@@ -94,6 +94,7 @@ private slots:
     void nothingLeftToDoLeavesNoTrace();
     void undoAndRedoStepThroughEverything();
     void theDatumTurnsRightHanded();
+    void anyTwoAxesDefineTheDatum();
     void typedAnglesReadBack();
 
 private:
@@ -377,12 +378,12 @@ void AssemblyEditsTest::theDatumTurnsRightHanded()
     // A face looking along +Y becomes the top; an edge along +Z then the X axis.
     QVERIFY(editor.alignDatum(QStringLiteral("z"), QVector3D(1e-6F, 1.0F, 0.0F)));
     QCOMPARE(editor.datumZ(), QVector3D(0, 1, 0));
-    QVERIFY(editor.alignDatum(QStringLiteral("x"), QVector3D(0.0F, 0.3F, 1.0F)));
+    QVERIFY(editor.alignDatum(QStringLiteral("x"), QVector3D(0.0F, 0.3F, 1.0F), QStringLiteral("z")));
     QCOMPARE(editor.datumX(), QVector3D(0, 0, 1));
     QCOMPARE(editor.datumY(), QVector3D(1, 0, 0));
     QCOMPARE(QVector3D::crossProduct(editor.datumX(), editor.datumY()), editor.datumZ());
     // X cannot go along Z.
-    QVERIFY(!editor.alignDatum(QStringLiteral("x"), QVector3D(0.0F, -1.0F, 0.0F)));
+    QVERIFY(!editor.alignDatum(QStringLiteral("x"), QVector3D(0.0F, -1.0F, 0.0F), QStringLiteral("z")));
     // A corner at the datum is the new origin; a point above the face has a positive Z.
     QCOMPARE(editor.pointInDatum(QVector3D(100, 50, 10)), QVector3D(0, 0, 0));
     QCOMPARE(editor.pointInDatum(QVector3D(103, 55, 17)), QVector3D(7, 3, 5));
@@ -399,6 +400,34 @@ void AssemblyEditsTest::theDatumTurnsRightHanded()
     editor.clearDatum();
     QVERIFY(!editor.datumSet());
     QCOMPARE(editor.datumX(), QVector3D(1, 0, 0));
+}
+
+void AssemblyEditsTest::anyTwoAxesDefineTheDatum()
+{
+    AssemblyEditor editor;
+    editor.open(machine(), {});
+    const auto first = QVector3D(1, 2, 2).normalized();
+    const QVector3D second(0.2F, -1.0F, 3.0F);
+    const QStringList axes{QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("z")};
+    const auto read = [&](const QString& axis) { return axis == u"x" ? editor.datumX() : axis == u"y" ? editor.datumY() : editor.datumZ(); };
+    for (const auto& one : axes) {
+        for (const auto& other : axes) {
+            if (one == other) continue;
+            editor.clearDatum();
+            // The first is exactly as picked, the second as near as square to it allows.
+            QVERIFY(editor.alignDatum(one, first));
+            const auto expected = editor.alignedDatum(other, second, one);
+            QVERIFY(editor.alignDatum(other, second, one));
+            QVERIFY((read(one) - first).length() < 1e-5F);
+            const auto squared = (second - QVector3D::dotProduct(second, first) * first).normalized();
+            QVERIFY((read(other) - squared).length() < 1e-5F);
+            QVERIFY((QVector3D::crossProduct(editor.datumX(), editor.datumY()) - editor.datumZ()).length() < 1e-5F);
+            for (const auto& axis : axes) QCOMPARE(expected.value(axis).value<QVector3D>(), read(axis));
+            // Along the first there is nothing to go by.
+            QVERIFY(!editor.alignDatum(other, -first, one));
+            QVERIFY(editor.alignedDatum(other, first, one).isEmpty());
+        }
+    }
 }
 
 void AssemblyEditsTest::typedAnglesReadBack()
