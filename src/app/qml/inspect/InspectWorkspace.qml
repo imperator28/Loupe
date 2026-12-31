@@ -24,6 +24,7 @@ Item {
     // ⌘ (Ctrl on Windows and Linux) adds or removes it; Shift selects every row shown from
     // the anchor to it, and with ⌘ adds those rows to the selection.
     function treeClicked(row, stableId, modifiers) {
+        commitRename()
         const toggle = (modifiers & Qt.ControlModifier) || (modifiers & Qt.MetaModifier)
         const range = modifiers & Qt.ShiftModifier
         const model = root.controller ? root.controller.assemblyTree : null
@@ -47,6 +48,122 @@ Item {
         treeSelectionAnchor = stableId
     }
     signal openFileRequested()
+
+    // Names and structure (#46, #47): the edits, and what the tree shows while they are made.
+    readonly property var editor: controller && controller.assemblyEditor ? controller.assemblyEditor : null
+    readonly property int editRevision: editor ? editor.revision : 0
+    // The row whose name is being typed, the text so far, and whether only that copy is meant.
+    property string renamingNodeId: ""
+    property string renameText: ""
+    property bool renameOnlyThis: false
+    readonly property int renameCopies: editor && editRevision >= 0 && renamingNodeId.length > 0 ? editor.copyCount(renamingNodeId) : 0
+    readonly property string renameProblem: renamingNodeId.length > 0 && editor ? editor.nameError(renameText) : ""
+
+    // What the field starts from: the part's name, or this copy's.
+    function renameStart() {
+        return !editor || renamingNodeId.length === 0 ? ""
+             : renameOnlyThis ? editor.displayName(renamingNodeId) : editor.partName(renamingNodeId)
+    }
+    function beginRename(nodeId) {
+        if (!editor || !editor.canRename(nodeId)) return false
+        commitRename()
+        const index = controller.assemblyTree.indexForStableId(nodeId)
+        if (!index.valid) return false
+        assemblyTree.expandToIndex(index)
+        assemblyTree.positionViewAtIndex(index, TableView.Contain)
+        renameOnlyThis = false
+        // First: the row's field takes it as it appears.
+        renameText = editor.partName(nodeId)
+        renamingNodeId = nodeId
+        return true
+    }
+    function cancelRename() { renamingNodeId = "" }
+    // Enter, or leaving the field. A name that cannot be is left as it was.
+    function commitRename() {
+        if (renamingNodeId.length === 0) return
+        const nodeId = renamingNodeId
+        const text = renameText.trim()
+        const same = text === renameStart()
+        const refused = renameProblem.length > 0
+        const only = renameOnlyThis && renameCopies > 1
+        renamingNodeId = ""
+        if (!same && !refused) editor.rename(nodeId, text, only)
+    }
+
+    // The nodes an action on this row is about: the selection when the row is in it.
+    function nodesFor(nodeId) {
+        const selected = controller ? controller.selectedNodeIds : []
+        return selected.indexOf(nodeId) >= 0 ? selected : [nodeId]
+    }
+    function groupSelected() {
+        if (!editor) return
+        const made = editor.group(controller.selectedNodeIds)
+        // Once the tree has its new row.
+        if (made.length > 0) Qt.callLater(function() { root.beginRename(made) })
+    }
+    function addEmptySubassembly(parentId) {
+        const made = editor ? editor.addEmptyGroup(parentId) : ""
+        if (made.length > 0) Qt.callLater(function() { root.beginRename(made) })
+    }
+
+    // Dragging rows: the nodes dragged, where the pointer is, and the row and side a release
+    // would drop at ("into", "before" or "after"), or null where it would do nothing.
+    property var dragNodeIds: []
+    property point dragPoint: Qt.point(0, 0)
+    property var dropTarget: null
+    function dropTargetAt(scenePoint) {
+        const inView = assemblyTree.mapFromItem(null, scenePoint.x, scenePoint.y)
+        if (inView.x < 0 || inView.y < 0 || inView.x > assemblyTree.width || inView.y > assemblyTree.height) return null
+        const at = assemblyTree.contentItem.mapFromItem(null, scenePoint.x, scenePoint.y)
+        const cell = assemblyTree.cellAtPosition(at.x, at.y, true)
+        const row = cell.y >= 0 ? assemblyTree.itemAtCell(cell) : null
+        if (!row) return null
+        const part = (at.y - row.y) / Math.max(1, row.height)
+        const assembly = editor.isAssembly(row.stableId)
+        // The middle of a sub-assembly is into it; so is the foot of an open one, where a line
+        // would point at its first component.
+        let side = assembly ? (part < 0.28 ? "before" : part > 0.72 && !(row.hasChildren && row.expanded) ? "after" : "into")
+                            : (part < 0.5 ? "before" : "after")
+        if (side !== "into" && !editor.canDrop(dragNodeIds, row.stableId, false) && assembly) side = "into"
+        return editor.canDrop(dragNodeIds, row.stableId, side === "into") ? { nodeId: row.stableId, side: side } : null
+    }
+    function dragRowsTo(scenePoint) {
+        dragPoint = root.mapFromItem(null, scenePoint.x, scenePoint.y)
+        dropTarget = dropTargetAt(scenePoint)
+    }
+    function dropRows() {
+        const ids = dragNodeIds
+        const target = dropTarget
+        dragNodeIds = []
+        dropTarget = null
+        if (!target || ids.length === 0) return
+        if (target.side === "into") editor.moveInto(ids, target.nodeId)
+        else editor.moveBeside(ids, target.nodeId, target.side === "after")
+    }
+
+    // A changed tree opens again as it was: the same branches closed, at the same place.
+    property var closedBranches: []
+    property real treePlace: 0
+    function rememberBranches() {
+        const model = controller.assemblyTree
+        const closed = []
+        for (let row = 0; row < assemblyTree.rows; ++row) {
+            const index = assemblyTree.index(row, 0)
+            if (!assemblyTree.isExpanded(row) && model.hasChildren(index)) closed.push(model.stableIdAt(index))
+        }
+        closedBranches = closed
+        treePlace = assemblyTree.contentY - assemblyTree.originY
+    }
+    function restoreBranches() {
+        assemblyTree.expandRecursively()
+        for (const nodeId of closedBranches) {
+            const row = assemblyTree.rowAtIndex(controller.assemblyTree.indexForStableId(nodeId))
+            if (row >= 0) assemblyTree.collapse(row)
+        }
+        closedBranches = []
+        assemblyTree.contentY = assemblyTree.originY + treePlace
+        assemblyTree.keepInBounds()
+    }
     function textFieldFocused() {
         const item = root.Window.window ? root.Window.window.activeFocusItem : null
         return !!(item && typeof item.selectAll === "function" && "text" in item)
@@ -131,7 +248,10 @@ Item {
             root.taskPanelVisible = false
             root.treeHoveredNodeId = ""
         }
-        function onActiveNodeIdChanged() { Qt.callLater(root.revealActiveNode) }
+        function onActiveNodeIdChanged() {
+            if (root.renamingNodeId.length > 0 && root.controller.activeNodeId !== root.renamingNodeId) root.commitRename()
+            Qt.callLater(root.revealActiveNode)
+        }
     }
 
     // Both side panels can be dragged wider or narrower; the viewport keeps at least this.
@@ -175,6 +295,36 @@ Item {
                         // Keep the top level open: collapsing the root would leave one row.
                         onClicked: assemblyTree.collapseToTopLevel()
                         ThemedToolTip { theme: root.theme; text: qsTr("Collapse all"); visible: parent.hovered }
+                    }
+                }
+                // The tree is not the file's any more.
+                RowLayout {
+                    objectName: "treeEditedRow"
+                    Layout.fillWidth: true
+                    visible: root.editor !== null && (root.editor.restructured || root.editor.renamed)
+                    spacing: root.theme.spacing1
+                    Label {
+                        objectName: "treeEditedLabel"
+                        Layout.fillWidth: true
+                        text: !root.editor ? "" : root.editor.restructured ? qsTr("Restructured") : qsTr("Renamed")
+                        color: root.theme.accent
+                        font.pixelSize: root.theme.fontCaption
+                        font.bold: true
+                        elide: Text.ElideRight
+                        HoverHandler { id: editedHover }
+                        ThemedToolTip {
+                            theme: root.theme
+                            text: qsTr("Kept for this file and used in exports. The file itself is not changed.")
+                            visible: editedHover.hovered
+                        }
+                    }
+                    ThemedButton {
+                        objectName: "resetStructureButton"
+                        theme: root.theme
+                        visible: root.editor !== null && root.editor.restructured
+                        text: qsTr("Reset structure")
+                        onClicked: root.editor.resetStructure()
+                        ThemedToolTip { theme: root.theme; text: qsTr("Back to the file's own tree. Undo brings your changes back."); visible: parent.hovered }
                     }
                 }
                 RowLayout {
@@ -263,6 +413,21 @@ Item {
                         returnToBounds()
                     }
                     onRowsChanged: Qt.callLater(keepInBounds)
+                    // The mouse drags rows, not the list; wheel, trackpad and touch scroll it.
+                    // (From Qt 6.9; before that the row's own drag takes the press over.)
+                    Component.onCompleted: if ("acceptedButtons" in assemblyTree) assemblyTree.acceptedButtons = Qt.NoButton
+                    Timer {
+                        interval: 30
+                        repeat: true
+                        running: root.dragNodeIds.length > 0
+                        onTriggered: {
+                            const at = assemblyTree.mapFromItem(root, root.dragPoint.x, root.dragPoint.y)
+                            const step = at.y < 20 ? -8 : at.y > assemblyTree.height - 20 ? 8 : 0
+                            if (step === 0) return
+                            const end = assemblyTree.originY + Math.max(0, assemblyTree.contentHeight - assemblyTree.height)
+                            assemblyTree.contentY = Math.max(assemblyTree.originY, Math.min(end, assemblyTree.contentY + step))
+                        }
+                    }
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     delegate: TreeViewDelegate {
@@ -278,6 +443,11 @@ Item {
                         // The same for transparency: 0 opaque, 1 partly, 2 transparent.
                         readonly property int transparencyState: root.controller && root.controller.visibilityRevision >= 0
                             ? root.controller.nodeTransparencyState(stableId) : 0
+                        readonly property bool renaming: root.renamingNodeId.length > 0 && root.renamingNodeId === stableId
+                        // Exports leave out a sub-assembly with nothing in it.
+                        readonly property bool emptyAssembly: !hasChildren && root.editor !== null && root.editRevision >= 0
+                                                              && root.editor.isAssembly(stableId)
+                        readonly property string dropSide: root.dropTarget && root.dropTarget.nodeId === stableId ? root.dropTarget.side : ""
                         highlighted: root.controller && root.controller.selectedNodeIds.indexOf(stableId) >= 0
                         implicitHeight: root.theme.rowCompact
                         // Keep the label centered against the complete selection
@@ -326,6 +496,25 @@ Item {
                             Behavior on color {
                                 ColorAnimation { duration: root.theme.durInstant }
                             }
+
+                            // Where dragged rows would go: around the row, or a line beside it.
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: treeDelegate.dropSide === "into"
+                                radius: root.theme.radius1
+                                color: "transparent"
+                                border.color: root.theme.accent
+                                border.width: 2
+                            }
+                            Rectangle {
+                                visible: treeDelegate.dropSide === "before" || treeDelegate.dropSide === "after"
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.leftMargin: root.theme.spacing2 + Math.min(treeDelegate.depth, 4) * 12
+                                y: treeDelegate.dropSide === "before" ? 0 : parent.height - height
+                                height: 2
+                                color: root.theme.accent
+                            }
                         }
                         contentItem: RowLayout {
                             implicitHeight: root.theme.rowCompact
@@ -364,20 +553,67 @@ Item {
                             Label {
                                 id: treeLabel
                                 Layout.fillWidth: true
+                                visible: !treeDelegate.renaming
                                 rightPadding: root.theme.spacing1
                                 // A hidden part reads as absent; a partly hidden assembly as dimmed.
                                 opacity: treeDelegate.visibilityState === 2 ? 0.42 : 1
                                 font.italic: treeDelegate.visibilityState === 2
-                                text: definitionQuantity > 0 ? qsTr("%1  %2x").arg(name).arg(definitionQuantity) : name
+                                text: treeDelegate.emptyAssembly ? qsTr("%1  (empty)").arg(name)
+                                      : definitionQuantity > 0 ? qsTr("%1  %2x").arg(name).arg(definitionQuantity) : name
                                 color: root.foreground
                                 elide: Text.ElideRight
                                 horizontalAlignment: Text.AlignLeft
                                 verticalAlignment: Text.AlignVCenter
-                                // The whole name when the panel cuts it short.
+                                // The whole name when the panel cuts it short, and the file's when
+                                // it was given another.
+                                readonly property string original: root.editor && root.editRevision >= 0 && root.editor.isRenamed(treeDelegate.stableId)
+                                                                   ? root.editor.sourceName(treeDelegate.stableId) : ""
                                 ThemedToolTip {
                                     theme: root.theme
-                                    text: treeLabel.text
-                                    visible: treeHover.hovered && treeLabel.truncated
+                                    text: treeDelegate.emptyAssembly ? qsTr("Nothing in it: exports leave it out")
+                                          : treeLabel.original.length === 0 ? treeLabel.text
+                                          : treeLabel.truncated ? qsTr("%1\nOriginal: %2").arg(treeLabel.text).arg(treeLabel.original)
+                                                                : qsTr("Original: %1").arg(treeLabel.original)
+                                    visible: treeHover.hovered && root.dragNodeIds.length === 0
+                                             && (treeLabel.truncated || treeLabel.original.length > 0 || treeDelegate.emptyAssembly)
+                                }
+                            }
+                            ThemedTextField {
+                                id: renameField
+                                objectName: visible ? "treeRenameField" : ""
+                                theme: root.theme
+                                Layout.fillWidth: true
+                                Layout.rightMargin: root.theme.spacing1
+                                implicitHeight: 24
+                                topPadding: 0
+                                bottomPadding: 0
+                                visible: treeDelegate.renaming
+                                selectByMouse: true
+                                Accessible.name: qsTr("New name")
+                                function start() {
+                                    text = root.renameText
+                                    forceActiveFocus()
+                                    selectAll()
+                                }
+                                onVisibleChanged: if (visible) start()
+                                // A row made for a branch just opened has it from the start.
+                                Component.onCompleted: if (visible) start()
+                                onTextEdited: root.renameText = text
+                                Keys.onEscapePressed: root.cancelRename()
+                                Keys.onReturnPressed: if (root.renameProblem.length === 0) root.commitRename()
+                                Keys.onEnterPressed: if (root.renameProblem.length === 0) root.commitRename()
+                                onActiveFocusChanged: if (!activeFocus && treeDelegate.renaming) root.commitRename()
+                                Connections {
+                                    target: root
+                                    enabled: treeDelegate.renaming
+                                    // Nothing typed yet: the name of what is now being renamed.
+                                    function onRenameOnlyThisChanged() {
+                                        const untouched = root.renameText === root.editor.partName(root.renamingNodeId)
+                                                       || root.renameText === root.editor.displayName(root.renamingNodeId)
+                                        if (!untouched) return
+                                        root.renameText = root.renameStart()
+                                        renameField.start()
+                                    }
                                 }
                             }
 
@@ -388,7 +624,7 @@ Item {
                                 id: transparencyToggle
                                 objectName: "treeTransparencyToggle"
                                 theme: root.theme
-                                visible: treeDelegate.visibilityState !== 2
+                                visible: treeDelegate.visibilityState !== 2 && !treeDelegate.renaming
                                 // 22 px with radius.1: 3 px clear of the row's edges.
                                 Layout.preferredWidth: 22
                                 Layout.preferredHeight: 22
@@ -415,6 +651,7 @@ Item {
                             IconButton {
                                 id: visibilityToggle
                                 theme: root.theme
+                                visible: !treeDelegate.renaming
                                 Layout.preferredWidth: 22
                                 Layout.preferredHeight: 22
                                 Layout.alignment: Qt.AlignVCenter
@@ -450,6 +687,7 @@ Item {
                                 if (button === Qt.RightButton) {
                                     if (root.controller.selectedNodeIds.indexOf(stableId) < 0)
                                         root.controller.setActiveNodeId(stableId)
+                                    root.commitRename()
                                     treeContextMenu.targetNodeId = stableId
                                     // At the cursor: the position here is the row's own, and the
                                     // menu belongs to another item, so it opened offset upward.
@@ -460,6 +698,30 @@ Item {
                                 // in has none, which left every click a plain one.
                                 root.treeClicked(treeDelegate.row, stableId, rowTap.point.modifiers)
                             }
+                            onDoubleTapped: function(eventPoint, button) {
+                                if (button === Qt.LeftButton && rowTap.point.modifiers === Qt.NoModifier)
+                                    root.beginRename(treeDelegate.stableId)
+                            }
+                        }
+                        DragHandler {
+                            id: rowDrag
+                            target: null
+                            enabled: root.editor !== null && root.editRevision >= 0 && !treeDelegate.renaming
+                                     && root.editor.canMove(treeDelegate.stableId)
+                            // A finger scrolls the tree.
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                            onActiveChanged: {
+                                if (active) {
+                                    root.commitRename()
+                                    root.dragNodeIds = root.nodesFor(treeDelegate.stableId)
+                                    root.dragRowsTo(centroid.scenePosition)
+                                } else if (root.dragNodeIds.length > 0) {
+                                    root.dropRows()
+                                }
+                            }
+                            onCentroidChanged: if (active) root.dragRowsTo(centroid.scenePosition)
+                            // Taken away (another window, a modal): nothing moves.
+                            onCanceled: { root.dragNodeIds = []; root.dropTarget = null }
                         }
                     }
                 }
@@ -468,7 +730,72 @@ Item {
                 Connections {
                     target: root.controller ? root.controller.assemblyTree : null
                     function onModelReset() { Qt.callLater(function() { assemblyTree.expandRecursively() }) }
-                    function onLayoutChanged() { Qt.callLater(function() { assemblyTree.expandRecursively() }) }
+                    function onLayoutAboutToBeChanged() { root.rememberBranches() }
+                    function onLayoutChanged() { Qt.callLater(root.restoreBranches) }
+                }
+                Shortcut {
+                    sequence: "F2"
+                    enabled: root.visible && root.editor !== null && root.controller.activeNodeId.length > 0 && !root.textFieldFocused()
+                    onActivated: root.beginRename(root.controller.activeNodeId)
+                }
+
+                // What the name being typed is given to, and what is wrong with it.
+                ColumnLayout {
+                    objectName: "renameScopeRow"
+                    Layout.fillWidth: true
+                    visible: root.renamingNodeId.length > 0
+                    spacing: root.theme.spacing1
+                    Label {
+                        objectName: "renameScopeLabel"
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: root.foreground
+                        text: root.renameCopies > 1 && !root.renameOnlyThis ? qsTr("Renames the part: all %1 copies").arg(root.renameCopies)
+                              : root.renameCopies > 1 ? qsTr("Renames this copy only") : qsTr("Renames the part")
+                    }
+                    ThemedCheckBox {
+                        objectName: "renameOnlyThis"
+                        theme: root.theme
+                        visible: root.renameCopies > 1
+                        // Without taking the focus, which would end the renaming.
+                        focusPolicy: Qt.NoFocus
+                        text: qsTr("This copy only")
+                        checked: root.renameOnlyThis
+                        onToggled: {
+                            root.renameOnlyThis = checked
+                            checked = Qt.binding(function() { return root.renameOnlyThis })
+                        }
+                    }
+                    Label {
+                        objectName: "renameWarning"
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        wrapMode: Text.WordWrap
+                        color: root.renameProblem.length > 0 ? root.theme.error : root.theme.warning
+                        text: root.renameProblem.length > 0 ? root.renameProblem
+                              : root.editor && root.renamingNodeId.length > 0 && !root.renameOnlyThis
+                                ? root.editor.nameWarning(root.renamingNodeId, root.renameText) : ""
+                    }
+                }
+                // What the last change also did ("Applied to all 4 copies of Carriage"), or why not.
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: root.renamingNodeId.length === 0 && root.editor !== null && root.editor.message.length > 0
+                             && root.activeTask !== "datum"
+                    Label {
+                        objectName: "treeEditMessage"
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: root.foreground
+                        text: root.editor ? root.editor.message : ""
+                    }
+                    IconButton {
+                        theme: root.theme
+                        Layout.alignment: Qt.AlignTop
+                        glyph: "close"
+                        Accessible.name: qsTr("Dismiss")
+                        onClicked: root.editor.clearMessage()
+                    }
                 }
             }
 
@@ -499,6 +826,9 @@ Item {
                     item.explodeToolActive = Qt.binding(function() {
                         return root.activeTask === "explode" && root.taskPanelVisible
                     })
+                    item.datumToolActive = Qt.binding(function() {
+                        return root.activeTask === "datum" && root.taskPanelVisible
+                    })
                     item.externalHighlightNodeId = Qt.binding(function() {
                         return root.treeHoveredNodeId
                     })
@@ -509,6 +839,10 @@ Item {
                             contextPanel.chooseColour()
                         } else if (tool === "material") {
                             contextPanel.chooseMaterial()
+                        } else if (tool === "rename") {
+                            root.beginRename(root.controller.activeNodeId)
+                        } else if (tool === "group") {
+                            root.groupSelected()
                         } else if (tool !== "properties") {
                             root.showTask(tool)
                         }
@@ -635,6 +969,7 @@ Item {
                 openTool: root.taskPanelVisible ? root.activeTask : ""
                 viewerPresentation: root.controller ? root.controller.viewerPresentation : AppState.Full
                 exploded: root.exploded
+                datumSet: root.editor !== null && root.editor.datumSet
                 measureBlocked: root.explodedShowing
                 selectionTransparent: root.selectionTransparent
                 theme: root.theme
@@ -644,7 +979,7 @@ Item {
                         root.controller.toggleIsolateActiveNode()
                     } else if (tool === "hide") root.controller.hideActiveNode()
                     else if (tool === "transparent") root.controller.toggleTransparentSelection()
-                    else if (tool === "section" || tool === "measure" || tool === "capture" || tool === "explode" || tool === "views") root.showTask(tool)
+                    else if (tool === "section" || tool === "measure" || tool === "capture" || tool === "explode" || tool === "datum" || tool === "views") root.showTask(tool)
                 }
             }
         }
@@ -656,7 +991,36 @@ Item {
             Layout.fillHeight: true
             controller: root.controller
             theme: root.theme
+            onRenameRequested: root.beginRename(root.controller.activeNodeId)
         }
+    }
+
+    // What is being dragged, by the pointer.
+    Rectangle {
+        objectName: "treeDragTag"
+        visible: root.dragNodeIds.length > 0
+        x: root.dragPoint.x + 14
+        y: root.dragPoint.y + 10
+        z: 10
+        width: dragLabel.implicitWidth + 16
+        height: dragLabel.implicitHeight + 8
+        radius: root.theme.radius1
+        color: root.theme.surfaceRaised
+        border.color: root.dropTarget ? root.theme.accent : root.theme.border
+        opacity: root.dropTarget ? 1 : 0.7
+        Label {
+            id: dragLabel
+            anchors.centerIn: parent
+            color: root.foreground
+            text: root.dragNodeIds.length === 1 && root.editor ? root.editor.displayName(root.dragNodeIds[0])
+                                                              : qsTr("%1 components").arg(root.dragNodeIds.length)
+        }
+    }
+
+    MoveToDialog {
+        id: moveToDialog
+        theme: root.theme
+        editor: root.editor
     }
 
     PanelSplitter {
@@ -687,8 +1051,12 @@ Item {
 
     ThemedMenu {
         id: treeContextMenu
+        objectName: "treeContextMenu"
         theme: root.theme
         property string targetNodeId: ""
+        readonly property bool editable: root.editor !== null && root.editRevision >= 0 && targetNodeId.length > 0
+        readonly property bool movable: editable && root.editor.canMove(targetNodeId)
+        readonly property bool assembly: editable && root.editor.isAssembly(targetNodeId)
         ThemedMenuItem {
             theme: treeContextMenu.theme
             text: qsTr("Fit selection")
@@ -715,6 +1083,65 @@ Item {
         }
         ThemedMenuItem { theme: treeContextMenu.theme; text: qsTr("Show all"); onTriggered: root.controller.showAllNodes() }
         ThemedMenuItem { theme: treeContextMenu.theme; text: qsTr("Undo visibility change"); enabled: root.controller && root.controller.canRestoreVisibility; onTriggered: root.controller.restoreVisibility() }
+        ThemedMenuSeparator { theme: treeContextMenu.theme }
+        ThemedMenuItem {
+            theme: treeContextMenu.theme
+            text: qsTr("Rename…")
+            enabled: treeContextMenu.editable && root.editor.canRename(treeContextMenu.targetNodeId)
+            // Once the menu has closed and given the focus back.
+            onTriggered: {
+                const nodeId = treeContextMenu.targetNodeId
+                Qt.callLater(function() { root.beginRename(nodeId) })
+            }
+        }
+        ThemedMenuItem {
+            theme: treeContextMenu.theme
+            visible: treeContextMenu.editable && root.editor.isRenamed(treeContextMenu.targetNodeId)
+            text: qsTr("Revert name")
+            onTriggered: root.editor.revertName(treeContextMenu.targetNodeId)
+        }
+        ThemedMenuItem {
+            theme: treeContextMenu.theme
+            text: qsTr("Move to…")
+            enabled: treeContextMenu.movable
+            onTriggered: moveToDialog.choose(root.controller.selectedNodeIds)
+        }
+        ThemedMenuItem {
+            theme: treeContextMenu.theme
+            text: qsTr("Move up a level")
+            enabled: treeContextMenu.movable && root.editor.canMoveUp(treeContextMenu.targetNodeId)
+            onTriggered: root.editor.moveUp(root.controller.selectedNodeIds)
+        }
+        ThemedMenuItem {
+            theme: treeContextMenu.theme
+            text: qsTr("Group into new sub-assembly")
+            enabled: treeContextMenu.movable
+            onTriggered: root.groupSelected()
+        }
+        ThemedMenuItem {
+            theme: treeContextMenu.theme
+            visible: treeContextMenu.assembly
+            text: qsTr("Add empty sub-assembly")
+            onTriggered: root.addEmptySubassembly(treeContextMenu.targetNodeId)
+        }
+        ThemedMenuItem {
+            theme: treeContextMenu.theme
+            visible: treeContextMenu.assembly && treeContextMenu.movable
+            text: qsTr("Dissolve")
+            onTriggered: root.editor.dissolve(root.controller.selectedNodeIds)
+        }
+        ThemedMenuItem {
+            theme: treeContextMenu.theme
+            visible: treeContextMenu.assembly
+            text: qsTr("Flatten")
+            onTriggered: root.editor.flatten(treeContextMenu.targetNodeId)
+        }
+        ThemedMenuItem {
+            theme: treeContextMenu.theme
+            visible: treeContextMenu.assembly && treeContextMenu.movable && root.editor.copyCount(treeContextMenu.targetNodeId) > 1
+            text: qsTr("Make this copy unique")
+            onTriggered: root.editor.makeUnique(treeContextMenu.targetNodeId)
+        }
         ThemedMenuSeparator { theme: treeContextMenu.theme }
         ThemedMenuItem {
             theme: treeContextMenu.theme
@@ -761,6 +1188,7 @@ Item {
         title: root.activeTask === "measure" ? qsTr("Measure")
              : root.activeTask === "section" ? qsTr("Section")
              : root.activeTask === "explode" ? qsTr("Exploded view")
+             : root.activeTask === "datum" ? qsTr("Datum")
              : root.activeTask === "views" ? qsTr("Views")
              : qsTr("Capture PNG")
         onCloseRequested: root.taskPanelVisible = false
@@ -771,6 +1199,7 @@ Item {
             source: root.activeTask === "measure" ? "MeasurementPanel.qml"
                   : root.activeTask === "section" ? "SectionPanel.qml"
                   : root.activeTask === "explode" ? "ExplodePanel.qml"
+                  : root.activeTask === "datum" ? "DatumPanel.qml"
                   : root.activeTask === "views" ? "ViewsPanel.qml"
                   : "CapturePanel.qml"
             onLoaded: {
@@ -789,6 +1218,10 @@ Item {
                         if (viewportLoader.item) viewportLoader.item.animateExplodeReset()
                     })
                     item.exportRequested.connect(root.chooseExplodedExport)
+                } else if (root.activeTask === "datum") {
+                    item.taskController = root.editor
+                    item.documentController = root.controller
+                    item.viewport = Qt.binding(function() { return viewportLoader.item })
                 } else if (root.activeTask === "views") {
                     item.documentController = root.controller
                     item.viewport = Qt.binding(function() { return viewportLoader.item })

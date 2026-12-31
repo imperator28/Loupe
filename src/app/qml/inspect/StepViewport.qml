@@ -395,6 +395,64 @@ Item {
         return true
     }
 
+    // ... and for the export datum (#46): "datumOrigin" takes a point, "datumZ" and "datumX"
+    // the direction of a flat face, a straight edge or an axis.
+    property bool datumToolActive: false
+    onDatumToolActiveChanged: if (!datumToolActive && pickingDatum) cancelPivotPick()
+    readonly property bool pickingDatum: pickingPivot && pivotPickPurpose.startsWith("datum")
+    readonly property QtObject assemblyEditor: controller && controller.assemblyEditor ? controller.assemblyEditor : null
+    function beginDatumPick(purpose) {
+        if (!assemblyEditor) return
+        pivotPickPurpose = purpose
+        pickingPivot = true
+    }
+    function datumCandidateAt(hit) {
+        const wantsPoint = pivotPickPurpose === "datumOrigin"
+        const pick = measureCandidateAt(hit, false, wantsPoint ? 0 : 4)
+        if (!pick || !pick.info) return null
+        const info = pick.info
+        info.eligible = true
+        info.reason = ""
+        if (wantsPoint) {
+            info.detail = qsTr("Origin here")
+            return pick
+        }
+        let direction = null
+        if (info.kind === "face" && info.planar === true) {
+            // Out of the part, whichever way the face's own plane is written.
+            direction = info.planeNormal
+            if (info.normal !== undefined && info.normal.dotProduct(direction) < 0) direction = direction.times(-1)
+        } else if (info.linear === true) {
+            direction = info.direction
+        } else if (info.kind === "axis") {
+            direction = info.axis
+        }
+        info.eligible = direction !== null && direction !== undefined && direction.length() > 0
+        info.reason = info.eligible ? "" : qsTr("Pick a flat face, a straight edge or a round face's axis.")
+        info.detail = !info.eligible ? "" : pivotPickPurpose === "datumZ" ? qsTr("Z points this way") : qsTr("X points this way")
+        pick.direction = info.eligible ? direction : null
+        return pick
+    }
+    function pickDatumAt(x, y) {
+        const hit = root.pickVisible(x, y)
+        if (!hit.objectHit || !hit.objectHit.nodeId || !hit.scenePosition || !assemblyEditor) return false
+        const pick = datumCandidateAt(hit)
+        if (!pick || !pick.info.eligible) return false
+        // The datum is on the assembled model, wherever the exploded view has the part.
+        const nodeId = hit.objectHit.nodeId
+        if (pivotPickPurpose === "datumOrigin") {
+            const point = pick.info.point !== undefined ? pick.info.point : hit.scenePosition
+            const at = explode ? explode.assembledPoint(nodeId, point) : point
+            assemblyEditor.setDatumOrigin(at.x, at.y, at.z)
+        } else {
+            const direction = explode ? explode.assembledDirection(nodeId, pick.direction) : pick.direction
+            // Refused, and says why, when X would lie along Z: pick again.
+            if (!assemblyEditor.alignDatum(pivotPickPurpose === "datumZ" ? "z" : "x", direction)) return false
+        }
+        cancelPivotPick()
+        return true
+    }
+
     function cancelPivotPick() {
         pickingPivot = false
         pivotPickPurpose = "pivot"
@@ -415,6 +473,7 @@ Item {
     // the click missed every part.
     function pickPivotAt(x, y) {
         if (pivotPickPurpose === "anchor") return pickAnchorAt(x, y)
+        if (pickingDatum) return pickDatumAt(x, y)
         const hit = root.pickVisible(x, y)
         if (!hit.objectHit || !hit.objectHit.nodeId || !hit.scenePosition) return false
         const model = hit.objectHit
@@ -2093,6 +2152,7 @@ Item {
     // snaps: a vertex, an edge's midpoint, a circle's centre, a point on an edge, else the
     // point on the face.
     function pivotCandidateAt(hit) {
+        if (pickingDatum) return datumCandidateAt(hit)
         const pick = measureCandidateAt(hit, false, 0)
         if (!pick || !pick.info) return null
         pick.info.eligible = true
@@ -2700,6 +2760,83 @@ Item {
         Node { id: componentXrayRoot }
     }
 
+    // The export datum's axes, and the file's own, faint, through everything: an origin is
+    // often inside a part or in a hole.
+    readonly property bool datumShown: datumToolActive && assemblyEditor !== null && !presentationOnly && !captureUiHidden
+                                       && hasSceneBounds
+    readonly property real datumLength: datumShown ? worldPerPixelAt(assemblyEditor.datumOrigin) * 84 : 1
+    View3D {
+        id: datumView
+        objectName: "datumView"
+        anchors.fill: parent
+        renderMode: View3D.Offscreen
+        visible: root.datumShown
+        environment: SceneEnvironment {
+            backgroundMode: SceneEnvironment.Transparent
+            antialiasingMode: SceneEnvironment.MSAA
+            antialiasingQuality: SceneEnvironment.High
+        }
+        camera: navigation.projectionMode === "orthographic" ? datumOrthographicCamera : datumPerspectiveCamera
+        Node {
+            position: navigation.cameraPosition
+            rotation: navigation.orientation
+            PerspectiveCamera {
+                id: datumPerspectiveCamera
+                clipNear: root.perspectiveClipNear
+                clipFar: root.perspectiveClipFar
+                fieldOfView: navigation.perspectiveFieldOfView
+            }
+            OrthographicCamera {
+                id: datumOrthographicCamera
+                z: root.orthographicBackoff
+                clipNear: root.orthographicClipNear
+                clipFar: root.orthographicClipFar
+                horizontalMagnification: navigation.orthographicMagnification
+                verticalMagnification: navigation.orthographicMagnification
+            }
+        }
+        DatumTriad {
+            visible: root.assemblyEditor !== null && root.assemblyEditor.datumSet
+            length: root.worldPerPixelAt(Qt.vector3d(0, 0, 0)) * 64
+            strength: 0.35
+            xColor: root.theme ? root.theme.axisX : "transparent"
+            yColor: root.theme ? root.theme.axisY : "transparent"
+            zColor: root.theme ? root.theme.axisZ : "transparent"
+            centreColor: root.theme ? root.theme.muted : "transparent"
+        }
+        DatumTriad {
+            objectName: "datumTriad"
+            position: root.assemblyEditor ? root.assemblyEditor.datumOrigin : Qt.vector3d(0, 0, 0)
+            xAxis: root.assemblyEditor ? root.assemblyEditor.datumX : Qt.vector3d(1, 0, 0)
+            yAxis: root.assemblyEditor ? root.assemblyEditor.datumY : Qt.vector3d(0, 1, 0)
+            zAxis: root.assemblyEditor ? root.assemblyEditor.datumZ : Qt.vector3d(0, 0, 1)
+            length: root.datumLength
+            xColor: root.theme ? root.theme.axisX : "transparent"
+            yColor: root.theme ? root.theme.axisY : "transparent"
+            zColor: root.theme ? root.theme.axisZ : "transparent"
+            centreColor: root.theme ? root.theme.foreground : "transparent"
+        }
+    }
+    Repeater {
+        model: root.datumShown ? 3 : 0
+        delegate: Label {
+            required property int index
+            readonly property point at: {
+                const revision = navigation.revision
+                const editor = root.assemblyEditor
+                if (!editor || revision < 0 || datumView.width <= 0) return Qt.point(-100, -100)
+                const axis = index === 0 ? editor.datumX : index === 1 ? editor.datumY : editor.datumZ
+                const tip = datumView.mapFrom3DScene(editor.datumOrigin.plus(axis.times(root.datumLength * 1.14)))
+                return Qt.point(tip.x, tip.y)
+            }
+            x: at.x - width / 2
+            y: at.y - height / 2
+            text: ["X", "Y", "Z"][index]
+            font.bold: true
+            color: root.theme ? [root.theme.axisX, root.theme.axisY, root.theme.axisZ][index] : "transparent"
+        }
+    }
+
     // The explode lines again, faint and through everything: where a part stands in front of a
     // line it is not lost, only dimmer. On screen only; a capture keeps the lines as seen.
     View3D {
@@ -2882,6 +3019,9 @@ Item {
             anchors.centerIn: parent
             text: root.sectionPlanePicking ? qsTr("Click a flat face, or a round one for its axis, to section along it  ·  Esc to cancel")
                 : root.pivotPickPurpose === "anchor" ? qsTr("Click where the explode line starts: a corner, a hole's centre or an axis  ·  Esc to cancel")
+                : root.pivotPickPurpose === "datumOrigin" ? qsTr("Click the new origin: a corner, an edge's middle, a hole's centre or a point on a face  ·  Esc to cancel")
+                : root.pivotPickPurpose === "datumZ" ? qsTr("Click a flat face, a straight edge or a round face for Z  ·  Esc to cancel")
+                : root.pivotPickPurpose === "datumX" ? qsTr("Click a straight edge, a round face or a flat face for X  ·  Esc to cancel")
                 : qsTr("Click a point on a part to move the handle there  ·  Esc to cancel")
             color: root.theme ? root.theme.foreground : "transparent"
         }
@@ -3498,6 +3638,18 @@ Item {
         ThemedMenuSeparator { theme: componentContextMenu.theme }
         ThemedMenuItem {
             theme: componentContextMenu.theme
+            text: qsTr("Rename…")
+            enabled: root.assemblyEditor !== null && root.controller.activeNodeId.length > 0
+            onTriggered: root.toolRequested("rename")
+        }
+        ThemedMenuItem {
+            theme: componentContextMenu.theme
+            text: qsTr("Group into new sub-assembly")
+            enabled: root.assemblyEditor !== null && root.controller.activeNodeId.length > 0
+            onTriggered: root.toolRequested("group")
+        }
+        ThemedMenuItem {
+            theme: componentContextMenu.theme
             text: root.selectionActionText(qsTr("Set colour…"), qsTr("Set colour of %1 parts…"))
             enabled: root.controller && root.controller.activeNodeId.length > 0
             onTriggered: root.toolRequested("colour")
@@ -3644,6 +3796,7 @@ Item {
     Shortcut { sequence: "M"; enabled: root.visible && (!root.presentationOnly); onActivated: root.toolRequested("measure") }
     Shortcut { sequence: "S"; enabled: root.visible && (!root.presentationOnly); onActivated: root.toolRequested("section") }
     Shortcut { sequence: "E"; enabled: root.visible && (!root.presentationOnly) && root.explodedLayoutEnabled; onActivated: root.toolRequested("explode") }
+    Shortcut { sequence: "D"; enabled: root.visible && (!root.presentationOnly) && root.explodedLayoutEnabled; onActivated: root.toolRequested("datum") }
     Shortcut { sequence: "V"; enabled: root.visible && (!root.presentationOnly) && root.explodedLayoutEnabled; onActivated: root.toolRequested("views") }
     // root.visible matters as much as presentationOnly: every workspace in the stack is
     // instantiated, so Inspect's viewport kept these enabled while Export was on screen. Two
@@ -3695,18 +3848,19 @@ Item {
                  && !root.isTextEditFocused()
         onActivated: root.explode.redo()
     }
-    // Outside the exploded view, whose moves they undo, the same keys undo a material or colour.
+    // Outside the exploded view, whose moves they undo, the same keys undo a name, a change to
+    // the tree, the datum, a material or a colour, whichever was last.
     Shortcut {
         sequences: [StandardKey.Undo]
         enabled: root.visible && !root.presentationOnly && !root.explodeToolActive && root.controller !== null
-                 && root.controller.canUndoAppearance === true && !root.isTextEditFocused()
-        onActivated: root.controller.undoAppearance()
+                 && root.controller.canUndoEdit === true && !root.isTextEditFocused()
+        onActivated: root.controller.undoEdit()
     }
     Shortcut {
         sequences: [StandardKey.Redo]
         enabled: root.visible && !root.presentationOnly && !root.explodeToolActive && root.controller !== null
-                 && root.controller.canRedoAppearance === true && !root.isTextEditFocused()
-        onActivated: root.controller.redoAppearance()
+                 && root.controller.canRedoEdit === true && !root.isTextEditFocused()
+        onActivated: root.controller.redoEdit()
     }
     // Esc clears the measurement first; pressed again it does what it otherwise does.
     readonly property bool measurementHasPicks: root.measurementActive && root.controller !== null

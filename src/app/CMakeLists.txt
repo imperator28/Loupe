@@ -241,7 +241,10 @@ qt_add_qml_module(loupe-app
         qml/inspect/MeasurementAnnotation.qml
         qml/inspect/NearClip.js
         qml/inspect/SectionPanel.qml
+        qml/inspect/DatumPanel.qml
+        qml/inspect/DatumTriad.qml
         qml/inspect/ExplodePanel.qml
+        qml/inspect/MoveToDialog.qml
         qml/inspect/FloatingToolWindow.qml
         qml/inspect/ExplodeHandle.qml
         qml/inspect/ExplodeHandleMath.qml

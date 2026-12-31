@@ -217,6 +217,14 @@ Dialog {
                 }
 
                 GuideSection {
+                    title: qsTr("Assembly tree")
+                    GuideRow { input: ["k:F2", "/", "g:mouseLeft:double-click"]; action: qsTr("Rename a part or sub-assembly") }
+                    GuideRow { input: ["g:mouseLeft:drag"]; action: qsTr("Move the selected rows: onto a sub-assembly to put them in it, between rows to reorder") }
+                    GuideRow { input: ["g:mouseRight:click"]; action: qsTr("Move to…, group, dissolve, flatten or make a copy unique") }
+                    GuideRow { input: ["k:Mod", "+", "k:Z", "/", "k:Mod", "+", "k:Shift", "+", "k:Z"]; action: qsTr("Undo / redo a name, a move in the tree, the datum, a colour or a material") }
+                }
+
+                GuideSection {
                     title: qsTr("Exploded view")
                     GuideRow { input: ["g:handleArrow:arrow"]; action: qsTr("Drag to slide the selection along that axis") }
                     GuideRow { input: ["g:handleBall:ball"]; action: qsTr("Drag to move the selection anywhere in the screen's plane") }

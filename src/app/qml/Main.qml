@@ -237,7 +237,7 @@ ApplicationWindow {
                 theme: appTheme
                 text: root.controller.hiddenPartCount > 0
                       ? qsTr("Export Assembly Without %n Hidden Part(s)…", "", root.controller.hiddenPartCount)
-                      : qsTr("Export Assembly Without Hidden Parts…")
+                      : qsTr("Export Assembly…")
                 enabled: root.controller.documentState === AppState.TreeReady && !root.controller.importInProgress
                          && !root.controller.assemblyExportInProgress
                 onTriggered: root.chooseAssemblyExport()
@@ -248,6 +248,19 @@ ApplicationWindow {
                 enabled: root.controller.documentState === AppState.TreeReady && !root.controller.importInProgress
                          && !root.controller.assemblyExportInProgress && root.controller.explode.exploded
                 onTriggered: root.controller.requestExplodedExport()
+            }
+            // Two columns, to rename many parts in a spreadsheet (#46).
+            Inspect.ThemedMenuItem {
+                theme: appTheme
+                text: qsTr("Export Part Names…")
+                enabled: root.controller.documentState === AppState.TreeReady && root.controller.assemblyEditor.ready
+                onTriggered: namesExportDialog.open()
+            }
+            Inspect.ThemedMenuItem {
+                theme: appTheme
+                text: qsTr("Import Part Names…")
+                enabled: root.controller.documentState === AppState.TreeReady && root.controller.assemblyEditor.ready
+                onTriggered: namesImportDialog.open()
             }
             Inspect.ThemedMenuSeparator { theme: appTheme }
             // Windows only: Loupe ships without an installer, so this is how it becomes an app
@@ -1033,11 +1046,26 @@ ApplicationWindow {
 
     FileDialog {
         id: assemblyExportDialog
-        title: qsTr("Export assembly without hidden parts")
+        title: root.controller.hiddenPartCount > 0 ? qsTr("Export assembly without hidden parts") : qsTr("Export assembly")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("STEP files (*.step *.stp)")]
         defaultSuffix: "step"
         onAccepted: root.controller.exportAssemblyWithoutHiddenParts(selectedFile)
+    }
+
+    FileDialog {
+        id: namesExportDialog
+        title: qsTr("Export part names")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [qsTr("CSV files (*.csv)")]
+        defaultSuffix: "csv"
+        onAccepted: root.controller.assemblyEditor.exportNames(selectedFile)
+    }
+    FileDialog {
+        id: namesImportDialog
+        title: qsTr("Import part names")
+        nameFilters: [qsTr("CSV files (*.csv)"), qsTr("All files (*)")]
+        onAccepted: root.controller.assemblyEditor.importNames(selectedFile)
     }
 
     // A whole-assembly export: its progress while it runs, then how it went. A neutral card

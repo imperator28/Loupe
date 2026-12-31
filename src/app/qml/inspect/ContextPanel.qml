@@ -7,6 +7,11 @@ import Loupe.App
 ElevatedPanel {
     id: root
     property var controller
+    // Rename the selected component, in the tree.
+    signal renameRequested()
+    readonly property var editor: controller && controller.assemblyEditor ? controller.assemblyEditor : null
+    readonly property bool oneSelected: controller !== null && controller !== undefined && controller.selectedNodeCount === 1
+                                        && controller.activeNodeId !== ""
     readonly property color foreground: theme ? theme.foreground : "transparent"
     readonly property color subduedForeground: theme ? theme.muted : "transparent"
 
@@ -40,20 +45,56 @@ ElevatedPanel {
                   : controller.selectedNodeCount === 1 ? qsTr("Component properties") : qsTr("Selection properties")
         }
         // What the values below are of, and what a change to them applies to.
-        Label {
-            objectName: "selectionName"
+        RowLayout {
             Layout.fillWidth: true
-            visible: text.length > 0
-            text: {
-                if (!controller || controller.activeNodeId === "" || controller.selectedNodeCount === 0) return ""
-                const name = controller.nodeDisplayName(controller.activeNodeId)
-                const others = controller.selectedNodeCount - 1
-                if (others === 0) return name
-                if (name.length === 0) return qsTr("%1 selected").arg(others + 1)
-                return others === 1 ? qsTr("%1 + 1 other").arg(name) : qsTr("%1 + %2 others").arg(name).arg(others)
+            visible: selectionName.text.length > 0
+            spacing: root.theme.spacing1
+            Label {
+                id: selectionName
+                objectName: "selectionName"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: {
+                    const revision = root.editor ? root.editor.revision : 0
+                    if (!controller || controller.activeNodeId === "" || controller.selectedNodeCount === 0) return ""
+                    const name = controller.nodeDisplayName(controller.activeNodeId)
+                    const others = controller.selectedNodeCount - 1
+                    if (others === 0) return name
+                    if (name.length === 0) return qsTr("%1 selected").arg(others + 1)
+                    return others === 1 ? qsTr("%1 + 1 other").arg(name) : qsTr("%1 + %2 others").arg(name).arg(others)
+                }
+                elide: Text.ElideRight
+                color: root.foreground
             }
-            elide: Text.ElideRight
-            color: root.foreground
+            IconButton {
+                objectName: "renameButton"
+                theme: root.theme
+                visible: root.oneSelected && root.editor !== null && root.editor.revision >= 0
+                         && root.editor.canRename(root.controller.activeNodeId)
+                glyph: "rename"
+                Accessible.name: qsTr("Rename")
+                onClicked: root.renameRequested()
+                ThemedToolTip { theme: root.theme; text: qsTr("Rename (F2)"); visible: parent.hovered }
+            }
+        }
+        // The file's own name, when another is given here.
+        RowLayout {
+            Layout.fillWidth: true
+            visible: root.oneSelected && root.editor !== null && root.editor.revision >= 0
+                     && root.editor.isRenamed(root.controller.activeNodeId)
+            Label {
+                objectName: "originalName"
+                Layout.fillWidth: true
+                text: parent.visible ? qsTr("Original: %1").arg(root.editor.sourceName(root.controller.activeNodeId)) : ""
+                elide: Text.ElideRight
+                color: root.subduedForeground
+            }
+            ThemedButton {
+                objectName: "revertNameButton"
+                theme: root.theme
+                text: qsTr("Revert name")
+                onClicked: root.editor.revertName(root.controller.activeNodeId)
+            }
         }
         Label {
             visible: controller && controller.activeNodeId !== ""

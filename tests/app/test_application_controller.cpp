@@ -17,6 +17,7 @@
 #include <QUrl>
 
 #include <cstdio>
+#include <functional>
 
 #include "app/ApplicationController.h"
 #include "app/DocumentTabs.h"
@@ -77,6 +78,8 @@ private slots:
     void allInstancesReachAPartDefinedMoreThanOnce();
     void exportsCarryTheColoursSetInLoupe();
     void autoPartColoursTreatOneSharedFileColourAsNone();
+    void editedNamesTreeAndDatumAreExportedAndKept();
+    void undoTakesBackTheLatestEditOfAnyKind();
 };
 
 void ApplicationControllerTest::tabsOpenAFileIntoAnEmptyTabOrANewOne()
@@ -1115,6 +1118,140 @@ void ApplicationControllerTest::autoPartColoursTreatOneSharedFileColourAsNone()
     const auto first = controller.resolvedAppearanceColor(parts.at(0), fileColor);
     const auto second = controller.resolvedAppearanceColor(parts.at(1), fileColor);
     QVERIFY(first != fileColor && second != fileColor && first != second);
+}
+
+void ApplicationControllerTest::editedNamesTreeAndDatumAreExportedAndKept()
+{
+    // #46 and #47, through the worker, read back by a fresh app, and there again on reopening.
+    const auto fixture = loupe::tests::writeTwoDefinitionAssembly(QStringLiteral("controller-edits.step").toStdString());
+    const auto file = QUrl::fromLocalFile(QString::fromStdString(fixture.string()));
+    QTemporaryDir directory;
+    const auto cache = directory.filePath(QStringLiteral("cache"));
+    const auto ready = [](loupe::app::ApplicationController& controller) {
+        return QTest::qWaitFor([&controller] {
+            return !controller.importInProgress() && controller.documentState() == loupe::app::DocumentState::TreeReady;
+        }, 10'000);
+    };
+    // "name(child,child)" of the tree as shown.
+    const auto outline = [](const loupe::app::ApplicationController& controller) {
+        const auto* tree = qobject_cast<const QAbstractItemModel*>(controller.property("assemblyTree").value<QObject*>());
+        const std::function<QString(const QModelIndex&)> of = [&](const QModelIndex& index) {
+            QStringList children;
+            for (int row = 0; row < tree->rowCount(index); ++row) children.append(of(tree->index(row, 0, index)));
+            const auto name = tree->data(index, loupe::app::models::AssemblyTreeModel::NameRole).toString();
+            return children.isEmpty() ? name : QStringLiteral("%1(%2)").arg(name, children.join(QLatin1Char(',')));
+        };
+        return of(tree->index(0, 0));
+    };
+    const auto minimumOf = [](loupe::app::ApplicationController& controller, const QString& nodeId) {
+        QVector3D minimum(1e9F, 0, 0);
+        QVector3D maximum;
+        static_cast<void>(controller.explodeController().assembledBox({nodeId}, &minimum, &maximum));
+        return minimum;
+    };
+
+    QString edited;
+    QString group;
+    QVector3D sourceMinimum;
+    const auto exported = directory.filePath(QStringLiteral("edited.step"));
+    {
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cache);
+        controller.openFile(file);
+        QVERIFY(ready(controller));
+        const auto parts = geometryNodeIds(controller);
+        QCOMPARE(parts.size(), 2);
+        sourceMinimum = minimumOf(controller, parts.at(0));
+        QVERIFY(sourceMinimum.x() < 1e8F);
+        controller.selectNode(parts.at(1), false);
+        controller.hideActiveNode();
+        QSignalSpy reloaded(&controller, &loupe::app::ApplicationController::snapshotChanged);
+        auto& editor = controller.assemblyEditor();
+        QVERIFY(editor.rename(parts.at(0), QStringLiteral("Lid"), false));
+        group = editor.group(parts);
+        QVERIFY(!group.isEmpty());
+        QCOMPARE(controller.selectedNodeIds(), QStringList{group});
+        QVERIFY(editor.rename(group, QStringLiteral("Covers"), false));
+        editor.setDatumOrigin(5.0, -7.0, 11.0);
+        // The view keeps its meshes, and what was hidden stays hidden.
+        QCOMPARE(reloaded.count(), 0);
+        QCOMPARE(controller.hiddenPartCount(), 1);
+        QCOMPARE(controller.nodeVisibilityState(group), 1);
+        controller.showAllNodes();
+        QCOMPARE(controller.nodeDisplayName(parts.at(0)), QStringLiteral("Lid"));
+        edited = outline(controller);
+        QVERIFY2(edited.contains(QStringLiteral("(Covers(Lid")), qPrintable(edited));
+
+        QVERIFY(controller.exportAssemblyWithoutHiddenParts(QUrl::fromLocalFile(exported)));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.assemblyExportInProgress(), 10'000);
+        QVERIFY2(controller.assemblyExportSucceeded(), qPrintable(controller.assemblyExportMessage()));
+
+        // Part by part too: under its new name, in the new datum.
+        auto* workspace = exportWorkspaceOf(controller);
+        workspace->setDestination(directory.path());
+        workspace->setFormat(QStringLiteral("STEP"));
+        workspace->setChecked(parts.at(0), true);
+        QVERIFY(workspace->exportReviewedPlan());
+        QTRY_VERIFY_WITH_TIMEOUT(!workspace->exporting(), 10'000);
+        const auto path = workspace->planRows().constFirst().toMap().value(QStringLiteral("path")).toString();
+        QVERIFY2(QFileInfo(path).fileName().contains(QStringLiteral("Lid")), qPrintable(path));
+        QVERIFY(QFileInfo::exists(path));
+    }
+    {
+        loupe::app::ApplicationController reader(QStringLiteral(LOUPE_WORKER_PATH));
+        reader.openFile(QUrl::fromLocalFile(exported));
+        QVERIFY(ready(reader));
+        QCOMPARE(outline(reader), edited);
+        QVERIFY(!reader.assemblyEditor().restructured());
+        const auto moved = minimumOf(reader, geometryNodeIds(reader).constFirst()) - sourceMinimum;
+        QVERIFY2((moved - QVector3D(-5, 7, -11)).length() < 1e-3F,
+                 qPrintable(QStringLiteral("%1 %2 %3").arg(moved.x()).arg(moved.y()).arg(moved.z())));
+    }
+    loupe::app::ApplicationController reopened(QStringLiteral(LOUPE_WORKER_PATH), cache);
+    reopened.openFile(file);
+    QVERIFY(ready(reopened));
+    QCOMPARE(outline(reopened), edited);
+    QCOMPARE(reopened.assemblyEditor().datumOrigin(), QVector3D(5, -7, 11));
+    QVERIFY(!reopened.canUndoEdit());
+    reopened.assemblyEditor().resetStructure();
+    QVERIFY(!outline(reopened).contains(QStringLiteral("Covers")));
+    QVERIFY(reopened.undoEdit());
+    QCOMPARE(outline(reopened), edited);
+}
+
+void ApplicationControllerTest::undoTakesBackTheLatestEditOfAnyKind()
+{
+    const auto fixture = loupe::tests::writeTwoDefinitionAssembly(QStringLiteral("controller-edit-undo.step").toStdString());
+    loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH));
+    controller.openFile(QUrl::fromLocalFile(QString::fromStdString(fixture.string())));
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.importInProgress() && controller.documentState() == loupe::app::DocumentState::TreeReady, 10'000);
+    const auto part = geometryNodeIds(controller).constFirst();
+    const auto original = controller.nodeDisplayName(part);
+    auto& editor = controller.assemblyEditor();
+    controller.selectNode(part, false);
+    QVERIFY(!controller.canUndoEdit());
+    QVERIFY(editor.rename(part, QStringLiteral("First"), false));
+    QVERIFY(controller.setActiveAppearanceColor(QStringLiteral("#8040C0"), QStringLiteral("occurrence")));
+    QVERIFY(editor.rename(part, QStringLiteral("Second"), false));
+    QVERIFY(controller.undoEdit());
+    QCOMPARE(controller.nodeDisplayName(part), QStringLiteral("First"));
+    QCOMPARE(controller.activeAppearanceColor(), QStringLiteral("#8040C0"));
+    QVERIFY(controller.undoEdit());
+    QVERIFY(controller.activeAppearanceColor().isEmpty());
+    QVERIFY(controller.undoEdit());
+    QCOMPARE(controller.nodeDisplayName(part), original);
+    QVERIFY(!controller.undoEdit());
+    QVERIFY(controller.redoEdit());
+    QCOMPARE(controller.nodeDisplayName(part), QStringLiteral("First"));
+    QVERIFY(controller.activeAppearanceColor().isEmpty());
+    QVERIFY(controller.redoEdit());
+    QCOMPARE(controller.activeAppearanceColor(), QStringLiteral("#8040C0"));
+    // Something new after an undo: what was undone, of either kind, is gone.
+    QVERIFY(controller.undoEdit());
+    QVERIFY(editor.rename(part, QStringLiteral("Third"), false));
+    QVERIFY(!controller.canRedoEdit());
+    QVERIFY(controller.undoEdit());
+    QVERIFY(controller.setActiveAppearanceColor(QStringLiteral("#00AA55"), QStringLiteral("occurrence")));
+    QVERIFY(!controller.canRedoEdit());
 }
 
 void ApplicationControllerTest::reopensSourceWithPersistedAppearanceOverrides()

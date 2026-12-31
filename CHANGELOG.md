@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Rename parts and sub-assemblies**: F2 or double-click in the assembly tree, or Rename… in the
+  menus and Properties. A new name goes to every copy, or to this copy only, shows everywhere in
+  Loupe and is written to STEP files and used for exported file names. The file's own name stays
+  on hover and in Properties, with Revert name. File > Export / Import Part Names… renames many
+  at once from a spreadsheet (#46).
+- **Datum**: a new tool window (D) sets the origin and axes of exported STEP and STL files, picked
+  on the model (a corner, an edge's middle, a hole's centre or axis, a face) or typed, with a
+  one-click Y up → Z up. It moves the geometry, or adds a named set of axes and leaves the
+  geometry alone, and measurements can be read from it before exporting (#46).
+- **Restructure the assembly tree**: drag rows into a sub-assembly or between rows, or use Move
+  to…, Move up a level, Group into new sub-assembly, Dissolve and Flatten. A change inside a
+  sub-assembly used several times is made in every copy, unless you Make this copy unique.
+  Nothing moves in space, exports and exploded views follow the new tree, and Reset structure
+  brings the file's own back (#47).
+- Names, tree and datum are kept per file, never written to the file you opened, and undone with
+  Ctrl/⌘+Z like a colour or a material.
 - **Exploded STEP export**: a part moved or left out in one copy of a sub-assembly no longer
   changes the other copies (#50).
 - **Material and colour apply to everything selected**, not only the part clicked last. The
