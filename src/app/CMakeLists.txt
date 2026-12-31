@@ -203,6 +203,7 @@ qt_add_qml_module(loupe-app
         qml/inspect/ViewportVisualTheme.qml
         qml/inspect/AboutLoupeDialog.qml
         qml/inspect/InteractionGuide.qml
+        qml/inspect/SymbolButton.qml
         qml/inspect/ThemedButton.qml
         qml/inspect/ThemedMenu.qml
         qml/inspect/ThemedMenuItem.qml
@@ -241,6 +242,8 @@ qt_add_qml_module(loupe-app
         qml/inspect/MeasurementAnnotation.qml
         qml/inspect/NearClip.js
         qml/inspect/SectionPanel.qml
+        qml/inspect/CoordinateSystemOverlay.qml
+        qml/inspect/CoordinateSystemPicker.qml
         qml/inspect/DatumPanel.qml
         qml/inspect/DatumTriad.qml
         qml/inspect/ExplodePanel.qml

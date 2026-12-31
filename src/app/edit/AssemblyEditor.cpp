@@ -295,6 +295,19 @@ void AssemblyEditor::setDatumOrigin(const double x, const double y, const double
     setDatum(next);
 }
 
+void AssemblyEditor::matchDatum(const QVector3D& origin, const QVector3D& xAxis, const QVector3D& zAxis)
+{
+    const auto x = xAxis.normalized();
+    const auto z = zAxis.normalized();
+    if (x.isNull() || z.isNull() || std::abs(QVector3D::dotProduct(x, z)) > 1e-3F || !std::isfinite(origin.lengthSquared())) return;
+    auto next = started(datum());
+    const auto tidy = [](const float value) { const auto rounded = std::round(value * 1e4) / 1e4; return rounded == 0.0 ? 0.0 : rounded; };
+    next.origin = {tidy(origin.x()), tidy(origin.y()), tidy(origin.z())};
+    next.xAxis = {x.x(), x.y(), x.z()};
+    next.zAxis = {z.x(), z.y(), z.z()};
+    setDatum(next);
+}
+
 namespace {
 
 int axisIndex(const QString& axis)

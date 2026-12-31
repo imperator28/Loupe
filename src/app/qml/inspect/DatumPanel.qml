@@ -189,13 +189,14 @@ Rectangle {
             onClicked: root.toggleStep(stepRow.index)
             ThemedToolTip { theme: root.theme; text: stepRow.hint; visible: parent.hovered && stepRow.hint.length > 0 }
         }
-        ThemedButton {
+        IconButton {
             objectName: stepRow.buttonName + "Reverse"
             theme: root.theme
             visible: stepRow.reversible
-            text: qsTr("Reverse")
+            glyph: "reverse"
+            Accessible.name: qsTr("Reverse %1").arg(stepRow.label)
             onClicked: stepRow.reversed()
-            ThemedToolTip { theme: root.theme; text: qsTr("Point it the other way"); visible: parent.hovered }
+            ThemedToolTip { theme: root.theme; text: qsTr("Reverse: point it the other way"); visible: parent.hovered }
         }
     }
     // Three fields, X, Y and Z, showing `values` until typed into.
@@ -256,7 +257,30 @@ Rectangle {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             color: root.subduedForeground
-            text: qsTr("Sets the origin and axes of the files you export. The file you opened is not changed.")
+            text: qsTr("The origin and axes of the files you export.")
+        }
+
+        // With a part selected: whose axes and origin the model offers to the steps below, and
+        // the part's own taken as they are.
+        CoordinateSystemPicker {
+            Layout.fillWidth: true
+            theme: root.theme
+            viewport: root.viewport
+            visible: system !== null && system.sources.length > 1
+            planes: false
+            named: false
+        }
+        ThemedButton {
+            objectName: "datumMatch"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: root.viewport !== null && root.viewport.coordinateSystem !== undefined
+                     && root.viewport.coordinateSystem.source === "part"
+            text: visible ? qsTr("Use %1's origin and axes").arg(root.viewport.coordinateSystem.name) : ""
+            onClicked: {
+                root.viewport.matchDatumToSystem()
+                root.picked = [true, true, true]
+            }
         }
 
         SectionTitle { text: qsTr("Origin (%1)").arg(root.unit) }
@@ -424,16 +448,30 @@ Rectangle {
                           .arg(root.formatted(turn.y, 2)).arg(root.formatted(turn.z, 2))
             }
         }
-        ThemedSwitch {
-            objectName: "datumReadSwitch"
-            theme: root.theme
+        RowLayout {
             Layout.fillWidth: true
-            enabled: root.datumSet
-            text: qsTr("Measure from the datum")
-            checked: root.taskController !== null && root.taskController.readInDatum
-            onToggled: {
-                root.taskController.readInDatum = checked
-                checked = Qt.binding(function() { return root.taskController !== null && root.taskController.readInDatum })
+            ThemedSwitch {
+                objectName: "datumReadSwitch"
+                theme: root.theme
+                Layout.fillWidth: true
+                enabled: root.datumSet
+                text: qsTr("Measure from the datum")
+                checked: root.taskController !== null && root.taskController.readInDatum
+                onToggled: {
+                    root.taskController.readInDatum = checked
+                    checked = Qt.binding(function() { return root.taskController !== null && root.taskController.readInDatum })
+                }
+            }
+            ThemedButton {
+                objectName: "datumClear"
+                theme: root.theme
+                enabled: root.datumSet
+                text: qsTr("Clear")
+                Accessible.name: qsTr("Clear datum")
+                onClicked: {
+                    root.taskController.clearDatum()
+                    root.picked = [false, false, false]
+                }
             }
         }
         Hint { text: qsTr("Used by STEP and STL files. Drawings, and parts exported in Local coordinates, keep their own origin.") }
@@ -443,17 +481,6 @@ Rectangle {
             wrapMode: Text.WordWrap
             color: root.theme ? root.theme.warning : "transparent"
             text: root.taskController ? root.taskController.message : ""
-        }
-        ThemedButton {
-            objectName: "datumClear"
-            theme: root.theme
-            Layout.fillWidth: true
-            enabled: root.datumSet
-            text: qsTr("Clear datum")
-            onClicked: {
-                root.taskController.clearDatum()
-                root.picked = [false, false, false]
-            }
         }
     }
 }

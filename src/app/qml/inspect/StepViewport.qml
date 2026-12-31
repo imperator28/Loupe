@@ -396,6 +396,154 @@ Item {
         return true
     }
 
+    // The coordinate system over the model (CoordinateSystemOverlay), and what a click on it
+    // gives the tool in use. Tools take it as they take a face or an edge.
+    readonly property Item coordinateSystem: systemOverlay
+    readonly property QtObject cameraNavigation: navigation
+    property bool sectionToolActive: false
+    // Measure from the coordinate system's planes, axes and origin too.
+    property bool measureFromSystem: false
+    readonly property var systemAccepts: {
+        if (presentationOnly || !controller || handleDrag) return []
+        if (pickingPivot) return pivotPickPurpose === "datumOrigin" || pivotPickPurpose === "pivot" ? ["origin"]
+                               : pivotPickPurpose === "datumAxis" ? ["axis"] : pivotPickPurpose === "datumPlane" ? ["plane"] : []
+        if (sectionToolActive || sectionPlanePicking) return ["plane", "axis"]
+        if (!measurementActive || !measureFromSystem) return []
+        const mode = controller.measurement.mode
+        return mode === 0 ? ["origin", "axis"] : mode === 2 ? ["plane", "axis"] : mode === 4 ? ["axis", "plane"] : []
+    }
+    // The plane the section is along, when it is one of the system shown.
+    readonly property int systemSectionPlane: {
+        const section = controller ? controller.section : null
+        if (!section || presentationOnly || section.usingAxis) return -1
+        if (!section.usingSelectedPlane) return systemOverlay.source === "model" ? ["X", "Y", "Z"].indexOf(section.axisName) : -1
+        for (let axis = 0; axis < 3; ++axis) if (section.planeLabel === systemOverlay.planeLabel(axis)) return axis
+        return -1
+    }
+    // Counts the parts' bounds coming in, for what is worked out from them.
+    property int boundsRevision: 0
+    // Where a part or sub-assembly is drawn, or with "" everything.
+    function boundsOfSystem(nodeId) {
+        if (!hasSceneBounds || boundsRevision < 0) return null
+        const moved = explode && explode.revision >= 0 ? explodedBounds(nodeId.length > 0 ? [nodeId] : []) : null
+        if (moved) return moved
+        const whole = { minimum: sceneMinimum, maximum: sceneMaximum }
+        if (nodeId.length === 0) return whole
+        let found = null
+        for (let id in boundsByNode) {
+            if (!nodeMatchesSelection(id, nodeId)) continue
+            const bounds = boundsByNode[id]
+            const low = found ? found.minimum : bounds.minimum
+            const high = found ? found.maximum : bounds.maximum
+            found = { minimum: Qt.vector3d(Math.min(low.x, bounds.minimum.x), Math.min(low.y, bounds.minimum.y), Math.min(low.z, bounds.minimum.z)),
+                      maximum: Qt.vector3d(Math.max(high.x, bounds.maximum.x), Math.max(high.y, bounds.maximum.y), Math.max(high.z, bounds.maximum.z)) }
+        }
+        return found ? found : whole
+    }
+    // A section along one of the system's planes, by the axis square to it.
+    function sectionAlongSystem(axis) {
+        const section = controller ? controller.section : null
+        if (!section) return
+        const system = systemOverlay
+        const offset = system.cutOffset(axis)
+        section.cancelPlanePick()
+        if (system.source === "model") {
+            section.enabled = true
+            section.axisName = ["X", "Y", "Z"][axis]
+        } else {
+            controller.sectionAlongPlane(system.axisOf(system.frame, axis), system.frame.origin, system.planeLabel(axis))
+        }
+        section.position = offset
+    }
+    // Flip keeps the other half; a view square to the cut turns with it, to go on showing it.
+    function flipSection() {
+        if (!controller) return
+        controller.section.flipped = !controller.section.flipped
+        if (Math.abs(viewDirection.dotProduct(effectiveSectionNormal)) > 0.999) alignToSection()
+    }
+    // The datum a click on the system's axis or plane would leave, or null when it runs along
+    // the axis that stays.
+    function datumFromSystem(pick) {
+        const preview = datumCopy()
+        const at = systemOverlay.assembledFrame
+        if (pick.kind === "origin") {
+            preview.origin = at.origin
+            return preview
+        }
+        const next = assemblyEditor.alignedDatum(datumPickAxis, systemOverlay.axisOf(at, pick.axis), datumPickKept)
+        if (next.x === undefined) return null
+        preview.x = next.x
+        preview.y = next.y
+        preview.z = next.z
+        return preview
+    }
+    function matchDatumToSystem() {
+        if (!assemblyEditor) return
+        const at = systemOverlay.assembledFrame
+        assemblyEditor.matchDatum(at.origin, at.x, at.z)
+    }
+    function hoverSystem(x, y) {
+        if (!systemOverlay.hoverAt(x, y)) return false
+        const pick = systemOverlay.hovered
+        if (hoveredNodeId !== "") hoveredNodeId = ""
+        showHoverTopology(null)
+        if (pickingDatum) datumPreview = datumFromSystem(pick)
+        systemOverlay.purpose = pickingDatum ? (datumPreview === null ? qsTr("Runs along %1. Pick one across it.").arg(datumPickKept.toUpperCase())
+                                              : pick.kind === "origin" ? qsTr("Origin here")
+                                              : pick.kind === "plane" ? qsTr("%1 plane here").arg(systemOverlay.planeName(["x", "y", "z"].indexOf(datumPickAxis)))
+                                              : qsTr("%1 along this").arg(datumPickAxis.toUpperCase()))
+                              : pickingPivot ? qsTr("Pivot here")
+                              : measurementActive ? qsTr("Measure from here")
+                              : qsTr("Section along %1").arg(systemOverlay.planeName(pick.axis))
+        return true
+    }
+    function takeSystemAt(x, y, additive) {
+        const pick = systemOverlay.hitAt(x, y)
+        if (!pick) return false
+        if (pickingDatum) {
+            const next = datumFromSystem(pick)
+            if (!next) return true
+            const purpose = pivotPickPurpose
+            const axis = datumPickAxis
+            const kept = datumPickKept
+            const direction = pick.axis < 0 ? null : systemOverlay.axisOf(systemOverlay.assembledFrame, pick.axis)
+            cancelPivotPick()
+            if (purpose === "datumOrigin") assemblyEditor.setDatumOrigin(next.origin.x, next.origin.y, next.origin.z)
+            else assemblyEditor.alignDatum(axis, direction, kept)
+            datumPicked(purpose, axis)
+        } else if (pickingPivot) {
+            // The pivot rides on a part: the selected one, or the first one shown.
+            const system = systemOverlay
+            for (let nodeId in partNodeByNode) {
+                if (system.partId.length > 0 && !nodeMatchesSelection(nodeId, system.partId)) continue
+                const node = partNodeByNode[nodeId]
+                handlePivot = { nodeId: nodeId, local: node.mapPositionFromScene(pick.origin),
+                                normal: node.mapDirectionFromScene(system.frame.z).normalized(), snap: "origin" }
+                const saved = savedPivots
+                saved[pivotKey()] = handlePivot
+                savedPivots = saved
+                break
+            }
+            pickingPivot = false
+        } else if (measurementActive) {
+            const system = systemOverlay
+            const direction = pick.direction ? pick.direction : Qt.vector3d(0, 0, 1)
+            const id = "system:" + system.source + ":" + system.partId + ":" + pick.kind + pick.axis
+            const point = pick.kind === "origin" ? pick.origin
+                        : pick.kind === "axis" ? pick.origin.plus(direction.times(system.anchor.minus(pick.origin).dotProduct(direction)))
+                        : system.anchor.minus(direction.times(system.anchor.minus(pick.origin).dotProduct(direction)))
+            const entity = controller.measurement.referenceEntity(pick.kind, point, direction, sceneDiagonal, id)
+            const label = pick.kind === "origin" ? qsTr("%1 origin").arg(system.name)
+                        : pick.kind === "axis" ? qsTr("%1 %2").arg(system.name).arg(["X", "Y", "Z"][pick.axis])
+                        : qsTr("%1 %2").arg(system.name).arg(system.planeName(pick.axis))
+            if (controller.measurement.acceptEntity(entity, label, !!additive)) syncAcceptedTopologies(null)
+        } else {
+            sectionAlongSystem(pick.axis)
+        }
+        systemOverlay.hovered = null
+        return true
+    }
+
     // ... and for the export datum (#46): "datumOrigin" takes a point; "datumAxis" the
     // direction of a straight edge, a round face's axis or a flat face, for `datumPickAxis`
     // while `datumPickKept` stays still; "datumPlane" only a flat face, whose normal it is.
@@ -1291,11 +1439,10 @@ Item {
     }
 
     // Look straight at the cut: from the side the section removes, so the cut face is what
-    // faces the camera. Opposite: keep the other half instead and look at its cut. Looking
+    // faces the camera. Looking
     // from the kept side, as this used to, showed the part's untouched outside.
-    function alignToSection(oppositeSide) {
+    function alignToSection() {
         if (!controller) return
-        if (oppositeSide) controller.section.flipped = !controller.section.flipped
         const removed = sceneSectionManipulator.removedSideNormal(effectiveSectionNormal, controller.section.flipped)
         navigation.alignToNormal(removed)
         Qt.callLater(fitVisibleGeometry)
@@ -1465,6 +1612,7 @@ Item {
         const minimum = bounds.minimum
         const maximum = bounds.maximum
         const existing = boundsByNode[nodeId]
+        ++boundsRevision
         boundsByNode[nodeId] = existing ? {
             minimum: Qt.vector3d(Math.min(existing.minimum.x, minimum.x), Math.min(existing.minimum.y, minimum.y), Math.min(existing.minimum.z, minimum.z)),
             maximum: Qt.vector3d(Math.max(existing.maximum.x, maximum.x), Math.max(existing.maximum.y, maximum.y), Math.max(existing.maximum.z, maximum.z))
@@ -2460,6 +2608,7 @@ Item {
 
     function updateHover(x, y) {
         root.hoverPointer = Qt.point(x, y)
+        if (root.hoverSystem(x, y)) return
         const hit = root.pickVisible(x, y)
         const nodeId = hit.objectHit && hit.objectHit.nodeId ? hit.objectHit.nodeId : ""
         if (hoveredNodeId !== nodeId) hoveredNodeId = nodeId
@@ -2886,7 +3035,7 @@ Item {
             }
         }
         DatumTriad {
-            visible: root.assemblyEditor !== null && root.assemblyEditor.datumSet
+            visible: root.assemblyEditor !== null && root.assemblyEditor.datumSet && !systemOverlay.shown
             length: root.worldPerPixelAt(Qt.vector3d(0, 0, 0)) * 64
             strength: 0.35
             xColor: root.theme ? root.theme.axisX : "transparent"
@@ -2897,6 +3046,8 @@ Item {
         DatumTriad {
             id: datumTriad
             objectName: "datumTriad"
+            // Until there is a datum, it is the system being picked from.
+            visible: !systemOverlay.shown || root.datumPreview !== null || (root.assemblyEditor !== null && root.assemblyEditor.datumSet)
             position: root.datumFrame.origin
             xAxis: root.datumFrame.x
             yAxis: root.datumFrame.y
@@ -2925,8 +3076,20 @@ Item {
             activeAxis: root.handleDrag ? root.handleDrag.axis : root.handleHover ? root.handleHover.axis : -1
         }
     }
+    CoordinateSystemOverlay {
+        id: systemOverlay
+        objectName: "coordinateSystem"
+        anchors.fill: parent
+        viewport: root
+        navigation: root.cameraNavigation
+        theme: root.theme
+        accepts: root.systemAccepts
+        activePlane: root.sectionToolActive ? root.systemSectionPlane : -1
+        offerDatum: !root.datumToolActive
+        shown: accepts.length > 0 && root.hasSceneBounds && !root.captureUiHidden
+    }
     Repeater {
-        model: root.datumShown ? 3 : 0
+        model: root.datumShown && datumTriad.visible ? 3 : 0
         delegate: Label {
             required property int index
             readonly property point at: {
@@ -3125,11 +3288,11 @@ Item {
         Label {
             id: pivotPickLabel
             anchors.centerIn: parent
-            text: root.sectionPlanePicking ? qsTr("Click a flat face, or a round one for its axis, to section along it  ·  Esc to cancel")
+            text: root.sectionPlanePicking ? qsTr("Click a face, or a plane on the axes shown  ·  Esc to cancel")
                 : root.pivotPickPurpose === "anchor" ? qsTr("Click where the explode line starts: a corner, a hole's centre or an axis  ·  Esc to cancel")
-                : root.pivotPickPurpose === "datumOrigin" ? qsTr("Click the new origin: a corner, an edge's middle, a hole's centre or a point on a face  ·  Esc to cancel")
-                : root.pivotPickPurpose === "datumPlane" ? qsTr("Click a flat face for the %1 plane  ·  Esc to cancel").arg(root.datumPickAxis === "x" ? "YZ" : root.datumPickAxis === "y" ? "ZX" : "XY")
-                : root.pivotPickPurpose === "datumAxis" ? qsTr("Click a straight edge, a round face or a flat face for the %1 axis  ·  Esc to cancel").arg(root.datumPickAxis.toUpperCase())
+                : root.pivotPickPurpose === "datumOrigin" ? qsTr("Origin: click a corner, an edge, a hole or a face  ·  Esc to cancel")
+                : root.pivotPickPurpose === "datumPlane" ? qsTr("%1 plane: click a flat face, or a plane on the axes shown  ·  Esc to cancel").arg(root.datumPickAxis === "x" ? "YZ" : root.datumPickAxis === "y" ? "ZX" : "XY")
+                : root.pivotPickPurpose === "datumAxis" ? qsTr("%1 axis: click an edge, a face or an arrow  ·  Esc to cancel").arg(root.datumPickAxis.toUpperCase())
                 : qsTr("Click a point on a part to move the handle there  ·  Esc to cancel")
             color: root.theme ? root.theme.foreground : "transparent"
         }
@@ -3245,8 +3408,8 @@ Item {
             }
         }
 
-        cursorShape: root.pickingPivot || root.sectionPlanePicking ? Qt.CrossCursor
-                   : root.handleDrag || root.handleHover ? Qt.PointingHandCursor : Qt.ArrowCursor
+        cursorShape: (root.pickingPivot || root.sectionPlanePicking) && !systemOverlay.hovered ? Qt.CrossCursor
+                   : root.handleDrag || root.handleHover || systemOverlay.hovered ? Qt.PointingHandCursor : Qt.ArrowCursor
 
         onPressed: function(mouse) {
             root.forceActiveFocus()
@@ -3376,6 +3539,13 @@ Item {
                 }
                 dragging = false
             }
+            // The coordinate system lies over the model, so a click on it is for it.
+            if (!dragging && pressButton === Qt.LeftButton
+                    && root.takeSystemAt(mouse.x, mouse.y, (mouse.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.MetaModifier)) !== 0)) {
+                pressButton = Qt.NoButton
+                navigation.clearPendingOrbitPivot()
+                return
+            }
             // Picking the pivot: a click puts the handle on the part there, selecting nothing.
             if (root.pickingPivot && !dragging && pressButton === Qt.LeftButton) {
                 root.pickPivotAt(mouse.x, mouse.y)
@@ -3449,6 +3619,7 @@ Item {
         onExited: {
             root.hoveredNodeId = ""
             root.handleHover = null
+            systemOverlay.hovered = null
             root.showHoverTopology(null)
         }
         onWheel: function(wheel) {

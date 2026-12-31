@@ -346,6 +346,51 @@ Item {
             f: "",
             t: ""
         },
+        // A coordinate system's planes, as the viewport shows them: X right, Y up, Z towards you.
+        "planeYZ": { b: 24, s: "M12 13 V3 M12 13 L20.7 18 M12 13 L3.3 18 M3.3 18 V8 L12 3", f: "", t: "M12 13 L3.3 18 V8 L12 3 Z" },
+        "planeZX": { b: 24, s: "M12 13 V3 M12 13 L20.7 18 M12 13 L3.3 18 M20.7 18 L12 23 L3.3 18", f: "", t: "M12 13 L20.7 18 L12 23 L3.3 18 Z" },
+        "planeXY": { b: 24, s: "M12 13 V3 M12 13 L20.7 18 M12 13 L3.3 18 M20.7 18 V8 L12 3", f: "", t: "M12 13 L20.7 18 V8 L12 3 Z" },
+        // A plane on a solid: take it from the model.
+        "planeFace": {
+            b: 24,
+            s: "M12 3 L20 7.5 V16.5 L12 21 L4 16.5 V7.5 Z M4 7.5 L12 12 L20 7.5 M12 12 V21",
+            f: "",
+            t: "M12 3 L20 7.5 L12 12 L4 7.5 Z"
+        },
+        // Look square at a plane.
+        "viewSquare": {
+            b: 24,
+            s: "M5 4 H19 V14 H5 Z M12 22 V17.2 M9.6 19.4 L12 17 L14.4 19.4",
+            f: "M12 7.8 A1.2 1.2 0 1 0 12.01 7.8 Z",
+            t: "M5 4 H19 V14 H5 Z"
+        },
+        // The other side of a cut: two halves and the way across.
+        "flip": {
+            b: 24,
+            s: "M12 3 V21 M9 7 L4 12 L9 17 Z M15 7 L20 12 L15 17 Z",
+            f: "",
+            t: "M15 7 L20 12 L15 17 Z"
+        },
+        // The other way along a line.
+        "reverse": {
+            b: 24,
+            s: "M4 9 H20 M16 5 L20 9 L16 13 M20 16 H4 M8 12.5 L4 16 L8 19.5",
+            f: "",
+            t: ""
+        },
+        "sectionOff": {
+            b: 24,
+            s: "M9 3 H19 A2 2 0 0 1 21 5 V15 M19.5 20.7 L19 21 H5 A2 2 0 0 1 3 19 V5 L3.3 4.5 M2.5 2.5 L21.5 21.5",
+            f: "",
+            t: ""
+        },
+        // A part's coordinate system taken over.
+        "matchAxes": {
+            b: 24,
+            s: "M8 15 V4 M8 15 L19 15 M8 15 L3 20 M5.8 6.2 L8 4 L10.2 6.2 M16.8 12.8 L19 15 L16.8 17.2",
+            f: "M8 13.4 A1.6 1.6 0 1 0 8.01 13.4 Z",
+            t: ""
+        },
         "capture": {
             s: "M3 7.5 H6.2 L7.7 5.5 H12.3 L13.8 7.5 H17 V15.5 H3 Z",
             f: "",

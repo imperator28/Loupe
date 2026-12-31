@@ -236,6 +236,15 @@ QByteArray encodeSnapshot(const loupe::import::ImportResult& imported, const lou
         // Only where a part is defined more than once in the file; else the definition says it.
         if (node.partId) object.insert(QStringLiteral("partId"), QString::fromStdString(*node.partId));
         if (node.kind != loupe::domain::NodeKind::Definition) {
+            // Where its own coordinate system is, row-major 3x4; left out when that is the file's.
+            const auto& matrix = node.placement.columnMajor;
+            constexpr std::array<double, 16> identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+            if (matrix != identity) {
+                QJsonArray placement;
+                for (std::size_t row = 0; row < 3; ++row)
+                    for (std::size_t column = 0; column < 4; ++column) placement.append(matrix[column * 4 + row]);
+                object.insert(QStringLiteral("placement"), placement);
+            }
             // The same component in every copy of a sub-assembly has the same path in the file.
             object.insert(QStringLiteral("componentPath"), QString::fromStdString(node.hierarchyPath));
             if (node.assemblyDefinition)

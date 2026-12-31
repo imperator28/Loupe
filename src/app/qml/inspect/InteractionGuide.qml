@@ -218,6 +218,14 @@ Dialog {
                 }
 
                 GuideSection {
+                    title: qsTr("Coordinate system (Section, Datum, Measure, pivot)")
+                    GuideRow { input: ["g:mouseLeft:click a plane"]; action: qsTr("Section, measure or set the datum along it") }
+                    GuideRow { input: ["g:handleArrow:arrow", "/", "g:handleBall:origin"]; action: qsTr("Take that axis, or the origin") }
+                    GuideRow { input: ["g:mouseLeft:select a part"]; action: qsTr("Show that part's own system instead of the model's") }
+                    GuideRow { input: ["g:handleRing:ring"]; action: qsTr("In Datum > Rotate, drag to turn the datum; an arrow or the ball moves it") }
+                }
+
+                GuideSection {
                     title: qsTr("Assembly tree")
                     GuideRow { input: ["k:F2", "/", "g:mouseLeft:double-click"]; action: qsTr("Rename a part or sub-assembly") }
                     GuideRow { input: ["g:mouseLeft:drag"]; action: qsTr("Move the selected rows: onto a sub-assembly to put them in it, between rows to place them there") }

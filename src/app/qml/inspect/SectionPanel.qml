@@ -6,6 +6,7 @@ import QtQuick.Layouts
 Rectangle {
     id: root
     property QtObject taskController
+    property Item viewport: null
     property QtObject theme
     readonly property color foreground: theme ? theme.foreground : "transparent"
     readonly property color subduedForeground: theme ? theme.muted : "transparent"
@@ -21,7 +22,6 @@ Rectangle {
     signal closeRequested()
     signal disableRequested()
     signal normalViewRequested()
-    signal oppositeViewRequested()
     signal borderColorRequested(color currentColor)
     implicitWidth: 320
     implicitHeight: content.implicitHeight + 32
@@ -76,43 +76,36 @@ Rectangle {
             Label { text: qsTr("Section"); font.bold: true; Layout.fillWidth: true; color: root.foreground }
             IconButton { theme: root.theme; glyph: "close"; Accessible.name: qsTr("Close section"); onClicked: root.closeRequested() }
         }
-        Label { text: qsTr("Plane"); color: root.subduedForeground }
-        RowLayout {
+        Label { text: qsTr("Plane"); font.bold: true; color: root.foreground }
+        CoordinateSystemPicker {
             Layout.fillWidth: true
-            Repeater {
-                model: ["X", "Y", "Z"]
-                delegate: ThemedButton {
-                    required property string modelData
-                    theme: root.theme
-                    text: modelData
-                    checkable: true
-                    checked: root.taskController !== null && !root.taskController.usingSelectedPlane
-                             && root.taskController.axisName === modelData
-                    Layout.fillWidth: true
-                    onClicked: root.taskController.axisName = modelData
-                }
-            }
-        }
-        // A face's plane: the button asks for a face in the view, which previews its plane
-        // under the pointer; the face picked is named here.
-        ThemedButton {
-            id: pickPlaneButton
-            objectName: "sectionPickFacePlane"
             theme: root.theme
-            Layout.fillWidth: true
-            readonly property bool picking: root.taskController !== null && root.taskController.pickingPlane
-            text: picking ? qsTr("Click a flat face or a hole in the view…") : qsTr("Pick face plane or axis")
-            selectedAppearance: picking || (root.taskController !== null && root.taskController.usingSelectedPlane)
-            onClicked: {
-                if (!root.taskController) return
-                if (picking) root.taskController.cancelPlanePick()
-                else root.taskController.beginPlanePick()
+            viewport: root.viewport
+            activePlane: root.viewport ? root.viewport.systemSectionPlane
+                       : root.taskController && !root.taskController.usingSelectedPlane
+                         ? ["X", "Y", "Z"].indexOf(root.taskController.axisName) : -1
+            onPlanePicked: function(axis) {
+                if (root.viewport) root.viewport.sectionAlongSystem(axis)
+                else root.taskController.axisName = ["X", "Y", "Z"][axis]
             }
-            ThemedToolTip {
+            // A face's plane: the button asks for a face in the view, which previews its plane
+            // under the pointer; the face picked is named below.
+            SymbolButton {
+                id: pickPlaneButton
+                objectName: "sectionPickFacePlane"
                 theme: root.theme
-                text: pickPlaneButton.picking ? qsTr("Esc cancels")
-                                              : qsTr("Section along a flat face you click, or about the axis of a round one")
-                visible: pickPlaneButton.hovered
+                glyph: "planeFace"
+                readonly property bool picking: root.taskController !== null && root.taskController.pickingPlane
+                text: picking ? qsTr("Click…") : qsTr("Face / axis")
+                Accessible.name: qsTr("Pick a face's plane or axis")
+                hint: picking ? qsTr("Esc cancels") : qsTr("Section along a flat face you click, or about the axis of a round one")
+                selectedAppearance: picking || (root.taskController !== null && root.taskController.usingSelectedPlane
+                                                && (root.viewport === null || root.viewport.systemSectionPlane < 0))
+                onClicked: {
+                    if (!root.taskController) return
+                    if (picking) root.taskController.cancelPlanePick()
+                    else root.taskController.beginPlanePick()
+                }
             }
         }
         Label {
@@ -172,18 +165,6 @@ Rectangle {
                 }
             }
         }
-        ThemedButton {
-            theme: root.theme
-            Layout.fillWidth: true
-            text: qsTr("View normal to section")
-            onClicked: root.normalViewRequested()
-        }
-        ThemedButton {
-            theme: root.theme
-            Layout.fillWidth: true
-            text: qsTr("View opposite side")
-            onClicked: root.oppositeViewRequested()
-        }
         RowLayout {
             Layout.fillWidth: true
             Label { text: qsTr("Position"); Layout.fillWidth: true; color: root.foreground }
@@ -197,19 +178,39 @@ Rectangle {
                 onValueModified: root.taskController.position = value
             }
         }
-        // Keeps the other half, with the camera left where it is (View opposite side turns it too).
-        ThemedButton {
-            id: flipButton
-            objectName: "sectionFlipButton"
-            theme: root.theme
+        RowLayout {
             Layout.fillWidth: true
-            text: qsTr("Flip")
-            Accessible.name: qsTr("Flip section")
-            onClicked: if (root.taskController) root.taskController.flipped = !root.taskController.flipped
-            ThemedToolTip {
+            spacing: 6
+            // Keeps the other half. Looking square at the cut, the view turns with it.
+            SymbolButton {
+                objectName: "sectionFlipButton"
                 theme: root.theme
-                text: qsTr("Keep the other side of the cut")
-                visible: flipButton.hovered
+                glyph: "flip"
+                text: qsTr("Flip")
+                Accessible.name: qsTr("Flip section")
+                hint: qsTr("Keep the other side of the cut")
+                onClicked: {
+                    if (root.viewport) root.viewport.flipSection()
+                    else if (root.taskController) root.taskController.flipped = !root.taskController.flipped
+                }
+            }
+            SymbolButton {
+                objectName: "sectionViewSquare"
+                theme: root.theme
+                glyph: "viewSquare"
+                text: qsTr("Look at cut")
+                Accessible.name: qsTr("View normal to section")
+                hint: qsTr("Turn the view square to the cut")
+                onClicked: root.normalViewRequested()
+            }
+            SymbolButton {
+                objectName: "sectionOffButton"
+                theme: root.theme
+                glyph: "sectionOff"
+                text: qsTr("Turn off")
+                Accessible.name: qsTr("Turn off section")
+                hint: qsTr("Show the whole model and close this tool")
+                onClicked: root.disableRequested()
             }
         }
         ThemedSwitch {
@@ -345,12 +346,6 @@ Rectangle {
             }
         }
         Label { text: qsTr("Sectioning affects only the Inspect view; export geometry remains unchanged."); Layout.fillWidth: true; wrapMode: Text.WordWrap; color: root.subduedForeground }
-        ThemedButton {
-            theme: root.theme
-            Layout.fillWidth: true
-            text: qsTr("Turn off section")
-            onClicked: root.disableRequested()
-        }
     }
 
 }

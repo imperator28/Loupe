@@ -49,7 +49,8 @@ namespace {
 // Bumped again (-8): an inch file is no longer misread as unresolved with a 1.0
 // factor, so a cached snapshot carries a unit decision export would get wrong.
 // -11: nodes say which part they are a copy of, and a solid of a multi-body part has its colour.
-const auto kImporterVersion = QStringLiteral("step-importer-12");
+// -13: nodes say where their own coordinate system is.
+const auto kImporterVersion = QStringLiteral("step-importer-13");
 const auto kMeshProfile = QStringLiteral("progressive-1");
 // Mesh payloads now contain the composed occurrence transform.  Keep older
 // local-coordinate payloads out of the replay cache.
@@ -1672,6 +1673,7 @@ void ApplicationController::applyTree(const QJsonObject& document, const bool re
     definitionByNode_.clear();
     partByNode_.clear();
     displayNameByNode_.clear();
+    placementByNode_.clear();
     const auto partIdOf = [](const QJsonObject& node) {
         return node.value(QStringLiteral("partId")).toString(node.value(QStringLiteral("definitionId")).toString());
     };
@@ -1710,6 +1712,11 @@ void ApplicationController::applyTree(const QJsonObject& document, const bool re
             partIdOf(object),
             object.value(QStringLiteral("sourceName")).toString(object.value(QStringLiteral("name")).toString()),
         };
+        if (const auto placement = object.value(QStringLiteral("placement")).toArray(); placement.size() == 12) {
+            QVector<float> values;
+            for (const auto& entry : placement) values.append(static_cast<float>(entry.toDouble()));
+            placementByNode_.insert(node.id, values);
+        }
         treeSourceNodes.push_back(std::move(node));
     }
     QHash<QString, int> treeSourceIndex;
@@ -2407,6 +2414,23 @@ bool ApplicationController::sectionAlongAxis(const QString& nodeId, const QVecto
 {
     if (nodeId.isEmpty() || direction.isNull() || !std::isfinite(direction.x()) || !std::isfinite(point.x())) return false;
     sectionController_.useAxis(point, direction, tr("Axis on %1").arg(displayNameByNode_.value(nodeId, tr("Component"))));
+    return true;
+}
+
+QVariantMap ApplicationController::partFrame(const QString& nodeId) const
+{
+    if (!parentByNode_.contains(nodeId)) return {};
+    const auto [position, rotation] = nodeTransform(placementByNode_.value(nodeId));
+    return {{QStringLiteral("name"), displayNameByNode_.value(nodeId, tr("Component"))},
+            {QStringLiteral("own"), placementByNode_.contains(nodeId)},
+            {QStringLiteral("position"), QVariant::fromValue(position)},
+            {QStringLiteral("rotation"), QVariant::fromValue(rotation)}};
+}
+
+bool ApplicationController::sectionAlongPlane(const QVector3D& normal, const QVector3D& point, const QString& label)
+{
+    if (normal.isNull() || !std::isfinite(normal.x()) || !std::isfinite(point.x())) return false;
+    sectionController_.usePlane(normal, point, label);
     return true;
 }
 

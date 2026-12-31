@@ -124,6 +124,7 @@ private slots:
     void inspectTreeStaysWithinItsRowsWhenTheyShrink();
     void inspectTreeRenamesAndDragsRows();
     void theDatumIsPickedOnAFaceAndTyped();
+    void theCoordinateSystemIsPickedOnTheModel();
     void drawingPreviewBuildsDrawablePathsFromProjectedGeometry();
     void drawingPreviewOrientationAndScaleSurviveTheScreenTransform();
     void drawingPreviewZoomKeepsThePointUnderTheCursorFixed();
@@ -607,12 +608,12 @@ void QmlSmokeTest::sectionViewActivatesWithRenderedMesh()
     // View normal to section looks at the cut: from the side the section takes away, which
     // is against the normal while the positive side is kept.
     const auto normal = section->effectiveNormal();
-    QVERIFY(QMetaObject::invokeMethod(viewport, "alignToSection", Q_ARG(QVariant, false)));
+    QVERIFY(QMetaObject::invokeMethod(viewport, "alignToSection"));
     auto direction = viewport->property("viewDirection").value<QVector3D>();
     QVERIFY2((direction + normal).length() < 1e-3F,
              qPrintable(QStringLiteral("%1 %2 %3").arg(direction.x()).arg(direction.y()).arg(direction.z())));
-    // The opposite side keeps the other half and looks at its cut.
-    QVERIFY(QMetaObject::invokeMethod(viewport, "alignToSection", Q_ARG(QVariant, true)));
+    // Flipped while looking square at the cut: the other half is kept, and its cut is seen.
+    QVERIFY(QMetaObject::invokeMethod(viewport, "flipSection"));
     QVERIFY(section->flipped());
     direction = viewport->property("viewDirection").value<QVector3D>();
     QVERIFY((direction - normal).length() < 1e-3F);
@@ -2407,6 +2408,132 @@ void QmlSmokeTest::inspectTreeRenamesAndDragsRows()
     QVERIFY(drag(QStringLiteral("p2"), group, 0.5, QStringLiteral("into")));
     QCOMPARE(editor.edits().childrenOf(group).join(QLatin1Char(',')), QStringLiteral("p3,p4,p1,p2"));
     QTRY_VERIFY_WITH_TIMEOUT(row(QStringLiteral("p2")) != nullptr && tree->property("rows").toInt() == 7, 3000);
+}
+
+// One selector for every tool: the model's system or the selected part's, clicked on the model.
+void QmlSmokeTest::theCoordinateSystemIsPickedOnTheModel()
+{
+    loupe::app::ApplicationController controller;
+    auto& editor = controller.assemblyEditor();
+    using Kind = loupe::domain::NodeKind;
+    // The bracket is modelled at its own origin and placed at (30, 0, 0), a quarter turn about Z.
+    const QJsonArray nodes{
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("root")}, {QStringLiteral("parentId"), QString{}}, {QStringLiteral("kind"), static_cast<int>(Kind::Root)},
+                    {QStringLiteral("name"), QStringLiteral("Machine")}},
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("bracket")}, {QStringLiteral("parentId"), QStringLiteral("root")}, {QStringLiteral("kind"), static_cast<int>(Kind::Occurrence)},
+                    {QStringLiteral("name"), QStringLiteral("Bracket")}, {QStringLiteral("definitionId"), QStringLiteral("B")},
+                    {QStringLiteral("placement"), QJsonArray{0, -1, 0, 30, 1, 0, 0, 0, 0, 0, 1, 0}}}};
+    editor.open(QJsonDocument(QJsonObject{{QStringLiteral("nodes"), nodes}}).toJson(), {});
+    emit editor.treeChanged();
+
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_INSPECT_QML_DIR) + QStringLiteral("/StepViewport.qml")));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())}}));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* viewport = qobject_cast<QQuickItem*>(object.get());
+    QQuickWindow window;
+    window.resize(800, 600);
+    viewport->setParentItem(window.contentItem());
+    viewport->setSize(QSizeF(800, 600));
+    window.show();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    const auto box = [&](const char* id, const float x) {
+        QStringList corners;
+        for (const auto& [u, v, w] : {std::tuple{-5, -5, -5}, {5, -5, -5}, {5, 5, -5}, {-5, 5, -5}, {-5, -5, 5}, {5, -5, 5}, {5, 5, 5}, {-5, 5, 5}})
+            corners.append(QStringLiteral("%1,%2,%3").arg(u + x).arg(v).arg(w));
+        const auto mesh = QStringLiteral("{\"vertices\":[%1],\"indices\":[0,2,1,0,3,2,4,5,6,4,6,7,0,1,5,0,5,4,1,2,6,1,6,5,2,3,7,2,7,6,3,0,4,3,4,7]}")
+                              .arg(corners.join(QLatin1Char(',')));
+        QMetaObject::invokeMethod(&controller, "meshReady", Q_ARG(QString, QLatin1String(id)), Q_ARG(QString, QLatin1String(id) + QStringLiteral(":0")),
+                                  Q_ARG(QString, QStringLiteral("#67d5c0")), Q_ARG(QByteArray, mesh.toUtf8()));
+    };
+    box("bracket", 30);
+    box("other", 0);
+    const auto evaluate = [&](const QString& code) { return QQmlExpression(qmlContext(viewport), viewport, code).evaluate(); };
+    evaluate(QStringLiteral("fitCamera()"));
+    QTest::qWait(300);
+    auto* system = findItemByObjectName(viewport, QStringLiteral("coordinateSystem"));
+    QVERIFY(system != nullptr);
+    // Nothing over the model until a tool asks for a plane, an axis or a point.
+    QVERIFY(!system->property("shown").toBool());
+    viewport->setProperty("sectionToolActive", true);
+    QTRY_VERIFY(system->property("shown").toBool());
+    QCOMPARE(system->property("source").toString(), QStringLiteral("model"));
+
+    // Where a plane's square (by the axis square to it) or an arrow is on screen.
+    const auto spot = [&](const QString& offset) {
+        const auto at = evaluate(QStringLiteral("(function() { const s = systemOverlay, f = s.frame; const p = view.mapFrom3DScene(s.anchor.plus((%1).times(s.length)));"
+                                                " return Qt.point(p.x, p.y) })()").arg(offset)).toPointF();
+        return viewport->mapToScene(at).toPoint();
+    };
+    const auto click = [&](const QPoint& at) {
+        QTest::mouseMove(&window, at);
+        QTest::qWait(30);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, at);
+        QTest::qWait(30);
+    };
+    auto* section = qobject_cast<loupe::app::tools::SectionController*>(controller.sectionController());
+    section->setEnabled(true);
+    QTest::mouseMove(&window, spot(QStringLiteral("f.y.plus(f.z).times(0.5)")));
+    QTRY_VERIFY(findItemByObjectName(viewport, QStringLiteral("coordinateSystemHint"))->isVisible());
+    click(spot(QStringLiteral("f.y.plus(f.z).times(0.5)")));
+    QCOMPARE(section->axisName(), QStringLiteral("X"));
+    QVERIFY(!section->usingSelectedPlane());
+    QCOMPARE(viewport->property("systemSectionPlane").toInt(), 0);
+    // A click on the system selects nothing behind it.
+    QVERIFY(controller.selectedNodeIds().isEmpty());
+
+    // The part selected: its own system, where the part is.
+    controller.selectNode(QStringLiteral("bracket"), false);
+    QTRY_COMPARE(system->property("source").toString(), QStringLiteral("part"));
+    QCOMPARE(system->property("name").toString(), QStringLiteral("Bracket"));
+    QVERIFY((system->property("anchor").value<QVector3D>() - QVector3D(30, 0, 0)).length() < 1e-3F);
+    click(spot(QStringLiteral("f.x.times(0.9)")));
+    QVERIFY(section->usingSelectedPlane());
+    // Its X runs along the model's Y.
+    QVERIFY((section->effectiveNormal() - QVector3D(0, 1, 0)).length() < 1e-4F);
+    QCOMPARE(section->planeLabel(), QStringLiteral("Bracket, YZ plane"));
+    QCOMPARE(viewport->property("systemSectionPlane").toInt(), 0);
+    // Picked by hand, the model's; another selection goes back to following it.
+    system->setProperty("choice", QStringLiteral("model"));
+    QCOMPARE(system->property("source").toString(), QStringLiteral("model"));
+    controller.selectNode(QString{}, false);
+    controller.selectNode(QStringLiteral("bracket"), false);
+    QCOMPARE(system->property("source").toString(), QStringLiteral("part"));
+
+    // The same for the datum: an arrow for an axis, the origin for the origin, or all of it.
+    section->setEnabled(false);
+    viewport->setProperty("sectionToolActive", false);
+    viewport->setProperty("datumToolActive", true);
+    evaluate(QStringLiteral("beginDatumPick('datumAxis', 'x', '')"));
+    QTRY_VERIFY(system->property("shown").toBool());
+    click(spot(QStringLiteral("f.x.times(0.9)")));
+    QVERIFY((editor.datumX() - QVector3D(0, 1, 0)).length() < 1e-4F);
+    evaluate(QStringLiteral("beginDatumPick('datumOrigin')"));
+    click(spot(QStringLiteral("f.x.times(0)")));
+    QCOMPARE(editor.datumOrigin(), QVector3D(30, 0, 0));
+    editor.clearDatum();
+    evaluate(QStringLiteral("matchDatumToSystem()"));
+    QCOMPARE(editor.datumOrigin(), QVector3D(30, 0, 0));
+    QVERIFY((editor.datumX() - QVector3D(0, 1, 0)).length() < 1e-4F);
+    QVERIFY(editor.undo());
+    QVERIFY(!editor.datumSet());
+
+    // And for measuring: from the part's origin to the model's.
+    viewport->setProperty("datumToolActive", false);
+    viewport->setProperty("measurementActive", true);
+    QVERIFY(!system->property("shown").toBool());
+    viewport->setProperty("measureFromSystem", true);
+    auto* measurement = controller.measurementController();
+    QVERIFY(QMetaObject::invokeMethod(measurement, "setModeName", Q_ARG(QString, QStringLiteral("point"))));
+    QTRY_VERIFY(system->property("shown").toBool());
+    click(spot(QStringLiteral("f.x.times(0)")));
+    system->setProperty("choice", QStringLiteral("model"));
+    click(spot(QStringLiteral("f.x.times(0)")));
+    QVERIFY2(measurement->property("resultText").toString().contains(QStringLiteral("30")), qPrintable(measurement->property("resultText").toString()));
 }
 
 void QmlSmokeTest::theDatumIsPickedOnAFaceAndTyped()

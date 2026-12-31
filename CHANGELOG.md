@@ -7,11 +7,19 @@
   Loupe and is written to STEP files and used for exported file names. The file's own name stays
   on hover and in Properties, with Revert name. File > Export / Import Part Names… renames many
   at once from a spreadsheet (#46).
-- **Datum**: View > Datum… (D) sets the origin and axes of exported STEP and STL files, picked
-  on the model (a corner, an edge's middle, a hole's centre or axis, a face) or typed, with a
-  one-click Y up → Z up. It moves the geometry, or adds a named set of axes and leaves the
+- **Datum**: View > Datum… (D) sets the origin and axes of exported STEP and STL files: from two
+  axes picked on edges, round faces or flat faces, from a plane and an axis in it, from a part's
+  own coordinate system, by turning it with rings on the model, or typed. The new axes show on
+  the model before you click. It moves the geometry, or adds a named set of axes and leaves the
   geometry alone, and measurements can be read from it before exporting (#46).
-- **Restructure the assembly tree**: drag rows into a sub-assembly or between rows, or use Move
+- **Coordinate system on the model**: Section, Datum, Measure and the exploded view's pivot show
+  the model's planes, axes and origin, or the selected part's own, to click directly. A plane that
+  would miss the part cuts through its middle instead.
+- **Section panel**: symbols with names under them, and one Flip in place of Flip and View
+  opposite side: it keeps the other half, and a view square to the cut turns to go on showing it.
+- **Restructure the assembly tree**: drag rows into a sub-assembly or between rows (a line shows
+  where they land and at what level, moving sideways changes the level, and the sub-assembly that
+  receives them is outlined), or use Move
   to…, Move up a level, Group into new sub-assembly, Dissolve and Flatten. A change inside a
   sub-assembly used several times is made in every copy, unless you Make this copy unique.
   Nothing moves in space, exports and exploded views follow the new tree, and Reset structure

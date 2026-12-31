@@ -112,6 +112,10 @@ public:
     Q_INVOKABLE [[nodiscard]] QVariantMap describe(const QVariant& entity) const;
     // A point on a face where the pointer is, for point to point away from any edge.
     Q_INVOKABLE [[nodiscard]] static QVariant surfacePointEntity(const QVector3D& point, const QVector3D& normal);
+    // A coordinate system's "origin", or its "axis" or "plane" through `point`, as a pick:
+    // the axis and the plane reach `extent` to each side, and `id` tells one system's from another's.
+    Q_INVOKABLE [[nodiscard]] static QVariant referenceEntity(const QString& kind, const QVector3D& point, const QVector3D& direction,
+                                                              double extent, const QString& id);
     // The centerline of a round face or circular edge (an entity from the viewport's geometry)
     // as a pick of its own, its point the spot on it nearest `near`; invalid when it has none.
     Q_INVOKABLE [[nodiscard]] static QVariant axisEntity(const QVariant& source, const QVector3D& near);

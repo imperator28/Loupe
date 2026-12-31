@@ -111,6 +111,8 @@ public:
     Q_INVOKABLE bool alignDatum(const QString& axis, const QVector3D& direction, const QString& kept = {});
     // What alignDatum would come to: {x, y, z}, or empty.
     Q_INVOKABLE [[nodiscard]] QVariantMap alignedDatum(const QString& axis, const QVector3D& direction, const QString& kept = {}) const;
+    // The whole datum at once, from another coordinate system: one undo step.
+    Q_INVOKABLE void matchDatum(const QVector3D& origin, const QVector3D& xAxis, const QVector3D& zAxis);
     Q_INVOKABLE void setDatumAngles(double x, double y, double z);
     // Turns the datum a number of degrees about one of its own axes.
     Q_INVOKABLE void turnDatum(const QString& axis, double degrees);

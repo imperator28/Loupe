@@ -58,7 +58,7 @@ Item {
             verify(!source.visible)
             button.clicked()
             verify(controller.pickingPlane)
-            compare(button.text, "Click a flat face or a hole in the view…")
+            compare(button.text, "Click…")
             button.clicked()
             verify(!controller.pickingPlane)
 

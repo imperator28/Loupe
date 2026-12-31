@@ -946,6 +946,9 @@ Item {
                     item.explodeToolActive = Qt.binding(function() {
                         return root.activeTask === "explode" && root.taskPanelVisible
                     })
+                    item.sectionToolActive = Qt.binding(function() {
+                        return root.activeTask === "section" && root.taskPanelVisible
+                    })
                     item.datumToolActive = Qt.binding(function() {
                         return root.activeTask === "datum" && root.taskPanelVisible
                     })
@@ -1338,8 +1341,13 @@ Item {
             onLoaded: {
                 item.theme = root.theme
                 item.embedded = true
-                if (root.activeTask === "measure") item.taskController = root.controller.measurement
-                else if (root.activeTask === "section") item.taskController = root.controller.section
+                if (root.activeTask === "measure") {
+                    item.taskController = root.controller.measurement
+                    item.viewport = Qt.binding(function() { return viewportLoader.item })
+                } else if (root.activeTask === "section") {
+                    item.taskController = root.controller.section
+                    item.viewport = Qt.binding(function() { return viewportLoader.item })
+                }
                 else if (root.activeTask === "explode") {
                     item.taskController = root.controller.explode
                     item.documentController = root.controller
@@ -1376,9 +1384,6 @@ Item {
                     })
                     item.normalViewRequested.connect(function() {
                         if (viewportLoader.item) viewportLoader.item.alignToSection()
-                    })
-                    item.oppositeViewRequested.connect(function() {
-                        if (viewportLoader.item) viewportLoader.item.alignToSection(true)
                     })
                     item.borderColorRequested.connect(function(currentColor) {
                         sectionBorderColorDialog.selectedColor = currentColor

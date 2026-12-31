@@ -516,6 +516,42 @@ QVariant MeasurementController::surfacePointEntity(const QVector3D& point, const
     return QVariant::fromValue(entity);
 }
 
+QVariant MeasurementController::referenceEntity(const QString& kind, const QVector3D& point, const QVector3D& direction,
+                                                const double extent, const QString& id)
+{
+    MeasureEntity entity;
+    entity.point = entity.planePoint = entity.centre = point;
+    entity.nodeId = id;
+    // Non-zero, so the same axis of the same system picked again is known for the same.
+    entity.topologyId = 1;
+    const auto along = direction.normalized();
+    const auto reach = static_cast<float>(extent);
+    if (kind == QStringLiteral("origin")) {
+        entity.kind = MeasureEntity::Kind::Vertex;
+        return QVariant::fromValue(entity);
+    }
+    if (along.isNull()) return {};
+    if (kind == QStringLiteral("axis")) {
+        entity.kind = MeasureEntity::Kind::Axis;
+        entity.linear = entity.hasAxis = true;
+        entity.direction = entity.axis = along;
+        entity.axisFrom = point - along * reach;
+        entity.axisTo = point + along * reach;
+        entity.polyline = {entity.axisFrom, entity.axisTo};
+        return QVariant::fromValue(entity);
+    }
+    if (kind != QStringLiteral("plane")) return {};
+    // A flat face as wide as the model, for closest points as for the plane's own distance.
+    entity.kind = MeasureEntity::Kind::Face;
+    entity.planar = true;
+    entity.normal = entity.planeNormal = along;
+    const auto side = QVector3D::crossProduct(along, std::abs(along.x()) < 0.9F ? QVector3D(1, 0, 0) : QVector3D(0, 1, 0)).normalized();
+    const auto up = QVector3D::crossProduct(along, side);
+    const auto corner = [&](const float u, const float v) { return point + (side * u + up * v) * reach; };
+    entity.triangles = {corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, -1), corner(1, 1), corner(-1, 1)};
+    return QVariant::fromValue(entity);
+}
+
 void MeasurementController::clearPicks()
 {
     picks_.clear();

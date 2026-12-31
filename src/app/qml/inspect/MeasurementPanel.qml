@@ -14,6 +14,7 @@ import QtQuick.Layouts
 Rectangle {
     id: root
     property QtObject taskController
+    property Item viewport: null
     property QtObject theme
     readonly property color foreground: theme ? theme.foreground : "transparent"
     readonly property color subduedForeground: theme ? theme.muted : "transparent"
@@ -183,6 +184,29 @@ Rectangle {
             wrapMode: Text.WordWrap
             color: root.subduedForeground
             font.pixelSize: root.theme.fontCaption
+        }
+
+        // From a plane, axis or origin of the model's or a part's coordinate system too, where
+        // the mode takes one.
+        ThemedSwitch {
+            id: systemSwitch
+            objectName: "measureFromSystem"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: root.viewport !== null && (root.activeKey === "point" || root.activeKey === "surface-distance" || root.activeKey === "angle")
+            text: qsTr("Pick from a coordinate system")
+            checked: root.viewport !== null && root.viewport.measureFromSystem === true
+            onToggled: {
+                root.viewport.measureFromSystem = checked
+                checked = Qt.binding(function() { return root.viewport !== null && root.viewport.measureFromSystem === true })
+            }
+        }
+        CoordinateSystemPicker {
+            Layout.fillWidth: true
+            visible: systemSwitch.visible && systemSwitch.checked
+            theme: root.theme
+            viewport: root.viewport
+            planes: false
         }
 
         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: root.theme.border }

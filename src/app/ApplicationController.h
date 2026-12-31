@@ -366,6 +366,12 @@ public:
     // Sections about a picked axis of a part: square to it at `point` to begin with; the
     // Section panel turns it to a plane through the axis at any angle.
     Q_INVOKABLE bool sectionAlongAxis(const QString& nodeId, const QVector3D& point, const QVector3D& direction);
+    // The coordinate system a part or sub-assembly was modelled in, where the file places it:
+    // its name, `position`, `rotation`, and `own`: false when it is the file's own. Empty for
+    // a node the tree does not have.
+    Q_INVOKABLE [[nodiscard]] QVariantMap partFrame(const QString& nodeId) const;
+    // Sections along a plane that is no face: one of a coordinate system's.
+    Q_INVOKABLE bool sectionAlongPlane(const QVector3D& normal, const QVector3D& point, const QString& label);
     Q_INVOKABLE bool acceptTopologyPick(const QString& nodeId, const QString& entityKind, quint32 topologyId,
                                         double x, double y, double z, double normalX, double normalY, double normalZ,
                                         double measureMm, double radiusMm);
@@ -587,6 +593,8 @@ private:
     QHash<QString, int> partColorPositionByKey_;
     mutable QHash<QString, QString> autoPartColorByKey_;
     QHash<QString, QString> displayNameByNode_;
+    // Row-major 3x4, of the nodes whose coordinate system is not the file's.
+    QHash<QString, QVector<float>> placementByNode_;
     QHash<QString, cache::AppearanceOverride> persistedAppearanceByKey_;
     QVector<AppearanceStep> appearanceUndo_;
     QVector<AppearanceStep> appearanceRedo_;
