@@ -729,16 +729,38 @@ private:
             return true;
         }
         if (fit.size() < 2) return false;
-        // Only the points it goes through: a smooth curve through them, as cubic spans.
+        // Only the points it goes through. As CAD programs draw it: one cubic through all of
+        // them, paced by the distance between them, with the file's end directions or free ends.
+        // Points that repeat would give a span of no length.
+        fit.erase(std::unique(fit.begin(), fit.end(), [](Vec a, Vec b) { return length(b - a) < 1e-12; }), fit.end());
+        if (fit.size() < 2) return false;
+        const auto last = fit.size() - 1;
+        std::vector<double> span(last);
+        for (std::size_t i = 0; i < last; ++i) span[i] = length(fit[i + 1] - fit[i]);
+        // below * speed[i-1] + middle * speed[i] + above * speed[i+1] = right, solved in one sweep.
+        std::vector<double> above(last + 1);
+        std::vector<Vec> speed(last + 1);
+        const auto row = [&](std::size_t i, double below, double middle, double next, Vec right) {
+            const auto pivot = middle - (i > 0 ? below * above[i - 1] : 0);
+            above[i] = next / pivot;
+            speed[i] = (i > 0 ? right - speed[i - 1] * below : right) * (1 / pivot);
+        };
+        const auto direction = [&](int code) { return unit({real(code), real(code + 10)}); };
+        const auto given = [](Vec v) { return length(v) > 0.5; };
+        if (const auto start = direction(12); given(start)) row(0, 0, 1, 0, start);
+        else row(0, 0, 2, 1, (fit[1] - fit[0]) * (3 / span[0]));
+        for (std::size_t i = 1; i < last; ++i)
+            row(i, span[i], 2 * (span[i - 1] + span[i]), span[i - 1],
+                (fit[i] - fit[i - 1]) * (3 * span[i] / span[i - 1]) + (fit[i + 1] - fit[i]) * (3 * span[i - 1] / span[i]));
+        if (const auto end = direction(13); given(end)) row(last, 0, 1, 0, end);
+        else row(last, 1, 2, 0, (fit[last] - fit[last - 1]) * (3 / span[last - 1]));
+        for (auto i = last; i-- > 0;) speed[i] = speed[i] - speed[i + 1] * above[i];
         Spline through;
         through.degree = 3;
-        const auto last = fit.size() - 1;
+        through.points.push_back(fit[0]);
         for (std::size_t i = 0; i < last; ++i) {
-            const auto before = i > 0 ? fit[i - 1] : fit[i];
-            const auto after = i + 2 <= last ? fit[i + 2] : fit[i + 1];
-            if (i == 0) through.points.push_back(fit[0]);
-            through.points.push_back(fit[i] + (fit[i + 1] - before) * (1.0 / 6));
-            through.points.push_back(fit[i + 1] - (after - fit[i]) * (1.0 / 6));
+            through.points.push_back(fit[i] + speed[i] * (span[i] / 3));
+            through.points.push_back(fit[i + 1] - speed[i + 1] * (span[i] / 3));
             through.points.push_back(fit[i + 1]);
         }
         through.knots.assign(4, 0);

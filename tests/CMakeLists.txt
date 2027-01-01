@@ -22,6 +22,12 @@ else()
     set(_loupe_qpa_platform "minimal")
 endif()
 
+add_executable(loupe-sheet-tests core/test_sheet.cpp)
+target_link_libraries(loupe-sheet-tests PRIVATE loupe::sheet Catch2::Catch2WithMain)
+loupe_enable_warnings(loupe-sheet-tests)
+include(Catch)
+catch_discover_tests(loupe-sheet-tests TEST_PREFIX "sheet: ")
+
 add_executable(loupe-core-tests
     core/test_bootstrap.cpp
     core/test_stable_id.cpp
@@ -50,7 +56,6 @@ target_compile_definitions(loupe-core-tests PRIVATE LOUPE_SPIKE_PATH="$<TARGET_F
 add_dependencies(loupe-core-tests loupe-spike)
 loupe_enable_warnings(loupe-core-tests)
 
-include(Catch)
 catch_discover_tests(loupe-core-tests)
 
 add_executable(loupe-protocol-tests

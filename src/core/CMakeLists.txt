@@ -65,3 +65,20 @@ target_link_libraries(loupe-core
 )
 
 loupe_enable_warnings(loupe-core)
+
+# Opened 2D drawings. Needs neither Qt nor OpenCASCADE, so opening one waits for neither.
+add_library(loupe-sheet STATIC
+    sheet/DxfReader.cpp
+    sheet/SheetDocument.cpp
+    sheet/SheetDocument.h
+    sheet/SheetRegion.cpp
+    sheet/SheetScene.cpp
+    sheet/SheetScene.h
+)
+add_library(loupe::sheet ALIAS loupe-sheet)
+target_include_directories(loupe-sheet PUBLIC "${PROJECT_SOURCE_DIR}/src")
+target_compile_features(loupe-sheet PUBLIC cxx_std_23)
+loupe_enable_warnings(loupe-sheet)
+if(MSVC)
+    target_compile_options(loupe-sheet PRIVATE /utf-8) # labels such as ΔX
+endif()
