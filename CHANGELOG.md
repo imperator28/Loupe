@@ -26,6 +26,9 @@
   brings the file's own back (#47).
 - Names, tree and datum are kept per file, never written to the file you opened, and undone with
   Ctrl/⌘+Z like a colour or a material.
+- **Panels show all of their content**: the exploded view, Properties, Export and Drawing panels
+  no longer cut text and controls off at their edge, and Properties scrolls in a short window.
+- **The 3D view fills its panel** to the rounded edge, with no band around it.
 - **Exploded STEP export**: a part moved or left out in one copy of a sub-assembly no longer
   changes the other copies (#50).
 - **Material and colour apply to everything selected**, not only the part clicked last. The

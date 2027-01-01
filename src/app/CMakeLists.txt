@@ -200,6 +200,7 @@ qt_add_qml_module(loupe-app
         qml/inspect/SectionClipMaterial.qml
         qml/inspect/SectionOffsetSlider.qml
         qml/inspect/MeasurementFaceHighlight.qml
+        qml/inspect/ViewportEdge.qml
         qml/inspect/ViewportVisualTheme.qml
         qml/inspect/AboutLoupeDialog.qml
         qml/inspect/InteractionGuide.qml

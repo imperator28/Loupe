@@ -100,6 +100,7 @@ private slots:
     void tabsDragToReorderAndOffTheStripIntoANewWindow();
     void mainLoads();
     void sidePanelsDragWithinTheirLimitsAndRemember();
+    void the3dViewFillsItsPanelToTheRoundedEdge();
     void exportPickerCheckboxUpdatesDraft();
     void inspectionTaskPanelsLoad();
     void nothingInAPanelIsCutOffAtItsEdge_data();
@@ -496,6 +497,47 @@ void QmlSmokeTest::tabsDragToReorderAndOffTheStripIntoANewWindow()
     QVERIFY(openedTabs->documentAt(0) == last || openedTabs->documentAt(1) == last || openedTabs->documentAt(2) == last);
     QTRY_VERIFY_WITH_TIMEOUT(!window->isVisible(), 3000);
     opened->close();
+}
+
+void QmlSmokeTest::the3dViewFillsItsPanelToTheRoundedEdge()
+{
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData(R"(
+        import QtQuick
+        import "inspect"
+        Window {
+            id: root
+            width: 200; height: 160; visible: true
+            color: theme.surface
+            property QtObject theme: QtObject {
+                property int radius3: 8
+                property color surface: "#00ff00"
+                property color viewport: "#ff0000"
+                property color panelHairline: "#0000ff"
+            }
+            ElevatedPanel {
+                x: 20; y: 20; width: 160; height: 120
+                theme: root.theme
+                wellSurface: true
+                Rectangle { anchors.fill: parent; color: "#ff0000" }
+                ViewportEdge { theme: root.theme }
+            }
+        })", QUrl::fromLocalFile(QFileInfo(QStringLiteral(LOUPE_MAIN_QML_PATH)).absolutePath() + QStringLiteral("/Probe.qml")));
+    std::unique_ptr<QObject> object(component.create());
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* window = qobject_cast<QQuickWindow*>(object.get());
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    const auto picture = window->grabWindow();
+    const auto scale = picture.width() / 200.0;
+    const auto at = [&](const double x, const double y) { return picture.pixelColor(static_cast<int>(x * scale), static_cast<int>(y * scale)); };
+    // No band between view and edge: the hairline, then the view.
+    for (const auto point : {QPointF(22.5, 80.5), QPointF(177.5, 80.5), QPointF(100.5, 22.5), QPointF(100.5, 137.5)})
+        QCOMPARE(at(point.x(), point.y()), QColor(Qt::red));
+    QCOMPARE(at(20.5, 80.5), QColor(Qt::blue));
+    // Nothing of its square corners outside the curve, nor of the cover beyond the panel.
+    for (const auto point : {QPointF(20.5, 20.5), QPointF(179.5, 20.5), QPointF(20.5, 139.5), QPointF(179.5, 139.5), QPointF(18.5, 80.5)})
+        QCOMPARE(at(point.x(), point.y()), QColor(Qt::green));
 }
 
 void QmlSmokeTest::exportPickerCheckboxUpdatesDraft()

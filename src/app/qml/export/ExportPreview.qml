@@ -32,10 +32,8 @@ Inspect.ElevatedPanel {
     Loader {
         id: viewportLoader
         anchors.fill: parent
-        // Inset by the panel's own corner radius so the viewport's square
-        // corners never poke past the rounded card boundary and paint over
-        // the curve (a 1 px inset was not enough clearance for that).
-        anchors.margins: root.theme && root.theme.radius3 !== undefined ? root.theme.radius3 : 8
+        // To the panel's very edge; ViewportEdge rounds it off.
+        clip: true
         active: root.loadEnabled && root.controller
         asynchronous: true
         source: "../inspect/StepViewport.qml"
@@ -59,11 +57,20 @@ Inspect.ElevatedPanel {
         }
     }
 
+    Inspect.ViewportEdge { theme: root.theme; visible: root.viewportReady }
+
     Label {
         id: previewTitle
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.margins: root.theme ? root.theme.spacing3 : 12
+        // Beside the display-style menu, level with it, on two lines if it needs them.
+        width: (viewportLoader.item ? viewportLoader.item.renderModeControlX : parent.width) - x - (root.theme ? root.theme.spacing2 : 8)
+        height: Math.max(implicitHeight, viewportLoader.item ? viewportLoader.item.renderModeControlHeight : 0)
+        verticalAlignment: Text.AlignVCenter
+        wrapMode: Text.Wrap
+        maximumLineCount: 2
+        elide: Text.ElideRight
         text: root.title
         color: root.theme ? root.theme.foreground : "transparent"
         font.bold: true

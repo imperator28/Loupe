@@ -17,6 +17,9 @@ Item {
     // may still want the user to be able to switch Solid/Solid+Edges/Edges
     // Only, so that one control is independently switchable.
     property bool renderModeControlVisible: !presentationOnly
+    // Where that control starts, for a host's own title beside it, and how tall it is.
+    readonly property real renderModeControlX: displayModeControl.visible ? displayModeControl.x : width
+    readonly property real renderModeControlHeight: displayModeControl.height
     // The view cube belongs in every viewport the user can orbit, including the
     // presentation-only embedded previews, so it is opt-in the same way the
     // display-mode control above is rather than being tied to presentationOnly.

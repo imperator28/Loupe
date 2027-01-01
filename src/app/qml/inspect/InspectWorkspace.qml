@@ -930,9 +930,8 @@ Item {
             Loader {
                 id: viewportLoader
                 anchors.fill: parent
-                // Inset by the panel's own corner radius so the viewport's
-                // square corners don't paint over the rounded card boundary.
-                anchors.margins: root.theme.radius3
+                // To the panel's very edge; ViewportEdge rounds it off.
+                clip: true
                 active: root.controller && (root.controller.documentState === AppState.Opening
                                             || root.controller.documentState === AppState.TreeReady)
                 source: "StepViewport.qml"
@@ -980,6 +979,7 @@ Item {
                     }
                 }
             }
+            ViewportEdge { theme: root.theme; visible: viewportLoader.active }
             Column {
                 anchors.centerIn: parent
                 visible: !root.controller || root.controller.documentState !== AppState.TreeReady
