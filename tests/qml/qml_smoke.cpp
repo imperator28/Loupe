@@ -2188,6 +2188,21 @@ void findCutOff(QQuickItem* item, QQuickItem* panel, QStringList& found)
     }
 }
 
+// What is still cut off once `item` is laid out. Rows take their widths as frames are drawn,
+// and a busy machine draws them late: until then a wrapping label measures as one long line.
+QStringList cutOffOnceLaidOut(QQuickItem* item, const bool everyRow)
+{
+    QStringList found;
+    QDeadlineTimer deadline(5000);
+    do {
+        if (everyRow) showEveryRow(item);
+        QTest::qWait(60);
+        found.clear();
+        findCutOff(item, item, found);
+    } while (!found.isEmpty() && !deadline.hasExpired());
+    return found;
+}
+
 // Opens each dialog `owner` has in turn, adding what is cut off in it; how many there were.
 int openEveryDialog(QObject* owner, QQuickWindow* window, QStringList& found)
 {
@@ -2200,8 +2215,7 @@ int openEveryDialog(QObject* owner, QQuickWindow* window, QStringList& found)
         QTest::qWait(40);
         if (content->width() > 0) {
             ++opened;
-            QStringList here;
-            findCutOff(content, content, here);
+            auto here = cutOffOnceLaidOut(content, false);
             if (qEnvironmentVariableIsSet("LOUPE_PANEL_SHOTS"))
                 window->grabWindow().save(QStringLiteral("%1/dialog%2.png").arg(qEnvironmentVariable("LOUPE_PANEL_SHOTS")).arg(opened));
             const auto tall = popup->property("height").toDouble();
@@ -2280,10 +2294,7 @@ void QmlSmokeTest::nothingInAPanelIsCutOffAtItsEdge()
     QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
     showEveryRow(panel);
     QTest::qWait(60);
-    showEveryRow(panel);
-    QTest::qWait(60);
-    QStringList found;
-    findCutOff(panel, panel, found);
+    auto found = cutOffOnceLaidOut(panel, true);
     if (qEnvironmentVariableIsSet("LOUPE_PANEL_SHOTS"))
         window.grabWindow().save(qEnvironmentVariable("LOUPE_PANEL_SHOTS") + QLatin1Char('/') + QString::fromLatin1(QTest::currentDataTag()) + QStringLiteral(".png"));
     QVERIFY2(found.isEmpty(), qPrintable(found.join(QLatin1Char('\n'))));
