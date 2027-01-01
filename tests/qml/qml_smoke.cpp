@@ -11,6 +11,7 @@
 #include "app/platform/WindowChrome.h"
 #include "app/render/CadEdgeGeometry.h"
 #include "app/render/HandleRingGeometry.h"
+#include "app/sheet/SheetView.h"
 #include "app/render/ExplodeLineGeometry.h"
 #include "app/render/MeshGeometry.h"
 #include "app/tools/CaptureController.h"
@@ -46,6 +47,7 @@
 #include <QScopeGuard>
 #include <QtTest/QSignalSpy>
 #include <QtTest/QTest>
+#include <QWheelEvent>
 #include <QStandardPaths>
 #include <qqml.h>
 
@@ -134,6 +136,8 @@ private slots:
     void drawingPreviewOrientationAndScaleSurviveTheScreenTransform();
     void drawingPreviewZoomKeepsThePointUnderTheCursorFixed();
     void drawingQueueThumbnailFlattensTheCapturedPreview();
+    void aDrawingIsShownFlatAndMeasuredWhereItIsClicked();
+    void aDrawingsTabHasNothingOfTheThreeDimensionalTools();
 };
 
 void QmlSmokeTest::initTestCase()
@@ -150,6 +154,7 @@ void QmlSmokeTest::initTestCase()
     qmlRegisterType<loupe::app::render::MeshGeometry>("Loupe.App", 1, 0, "MeshGeometry");
     qmlRegisterType<loupe::app::render::CadEdgeGeometry>("Loupe.App", 1, 0, "CadEdgeGeometry");
     qmlRegisterType<loupe::app::render::HandleRingGeometry>("Loupe.App", 1, 0, "HandleRingGeometry");
+    qmlRegisterType<loupe::app::sheet::SheetView>("Loupe.App", 1, 0, "SheetView");
     qmlRegisterType<loupe::app::render::ExplodeLineGeometry>("Loupe.App", 1, 0, "ExplodeLineGeometry");
     // One per engine (the app has one). Checks GitHub for a newer release at launch (#3).
     qmlRegisterSingletonType<loupe::app::platform::UpdateController>("Loupe.App", 1, 0, "Updates",
@@ -173,6 +178,8 @@ void QmlSmokeTest::mainLoads()
     };
     const auto upperStep = acceptsUrls({QUrl(QStringLiteral("file:///tmp/model.STEP"))});
     const auto shortStep = acceptsUrls({QUrl(QStringLiteral("file:///tmp/model.stp"))});
+    const auto drawing = acceptsUrls({QUrl(QStringLiteral("file:///tmp/plate.DXF"))});
+    QVERIFY(drawing.first && drawing.second);
     const auto unsupported = acceptsUrls({QUrl(QStringLiteral("file:///tmp/model.obj"))});
     const auto multiple = acceptsUrls({QUrl(QStringLiteral("file:///tmp/a.step")),
                                        QUrl(QStringLiteral("file:///tmp/b.step"))});
@@ -3387,6 +3394,125 @@ void QmlSmokeTest::drawingPreviewZoomKeepsThePointUnderTheCursorFixed()
     QVERIFY(QMetaObject::invokeMethod(preview, "zoomAt", Q_ARG(QVariant, 3.0),
                                       Q_ARG(QVariant, pointX), Q_ARG(QVariant, pointY)));
     QCOMPARE(preview->property("closedPaths").toList(), pathsBefore);
+}
+
+void QmlSmokeTest::aDrawingIsShownFlatAndMeasuredWhereItIsClicked()
+{
+    // three-sheets.dxf: a 200 x 120 plate with a 50 mm hole at 60,60 and a 20 mm one at 150,60.
+    loupe::app::ApplicationController controller;
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/sheet/SheetWorkspace.qml")));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())}}));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* workspace = qobject_cast<QQuickItem*>(object.get());
+    QQuickWindow window;
+    window.resize(1100, 700);
+    workspace->setParentItem(window.contentItem());
+    workspace->setSize({1100, 700});
+    window.show();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+
+    controller.openFile(QUrl::fromLocalFile(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf")));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.sheet().ready(), 5000);
+    auto& sheet = controller.sheet();
+    sheet.setPage(0);
+    auto* view = workspace->findChild<loupe::app::sheet::SheetView*>(QStringLiteral("sheetView"));
+    QVERIFY(view != nullptr);
+    QTRY_VERIFY_WITH_TIMEOUT(view->drawn(), 5000);
+
+    const auto at = [view](const double x, const double y) { return view->mapToScene(view->toScreen(x, y)).toPoint(); };
+    const auto value = [&sheet] { return sheet.result().value(QStringLiteral("value")).toString(); };
+    // The line is where a click on it is taken, and only there.
+    const auto edgeDrawn = [&](const double x, const double y) {
+        const auto image = window.grabWindow();
+        const auto ratio = image.devicePixelRatio();
+        const auto p = (QPointF(at(x, y)) * ratio).toPoint();
+        const auto paper = view->property("paper").value<QColor>();
+        int furthest = 0;
+        for (int dx = -2; dx <= 2; ++dx)
+            for (int dy = -2; dy <= 2; ++dy) {
+                const auto c = image.pixelColor(p + QPoint(dx, dy));
+                furthest = std::max({furthest, std::abs(c.red() - paper.red()), std::abs(c.green() - paper.green()), std::abs(c.blue() - paper.blue())});
+            }
+        return furthest > 60;
+    };
+    const QPointF rim(150 + 10 * 0.6, 60 + 10 * 0.8);
+    QTRY_VERIFY_WITH_TIMEOUT(edgeDrawn(rim.x(), rim.y()), 3000);
+    QVERIFY(!edgeDrawn(150, 60));
+
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(rim.x(), rim.y()));
+    QVERIFY2(value().contains(QStringLiteral("20 mm")), qPrintable(value()));
+    auto* tag = findItemByObjectName(workspace, QStringLiteral("sheetTag"));
+    QVERIFY(tag != nullptr && tag->isVisible());
+    // Both holes, the second added to the first: 90 mm between their centres.
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(60 + 25 * 0.6, 60 + 25 * 0.8));
+    QVERIFY2(value().contains(QStringLiteral("90")), qPrintable(value()));
+    QTest::keyClick(&window, Qt::Key_Escape);
+    QVERIFY(sheet.result().isEmpty());
+
+    // The wheel zooms at the pointer: what is under it stays there.
+    const auto under = at(150, 60);
+    const auto before = view->zoom();
+    QWheelEvent wheel(under, window.mapToGlobal(QPointF(under)), {}, {0, 240}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(&window, &wheel);
+    QVERIFY(view->zoom() > before * 1.3);
+    QVERIFY(QLineF(at(150, 60), under).length() < 2);
+    // The middle button drags the page along.
+    QTest::mousePress(&window, Qt::MiddleButton, {}, under);
+    QTest::mouseMove(&window, under + QPoint(20, 10));
+    QTest::mouseMove(&window, under + QPoint(40, 25));
+    QTest::mouseRelease(&window, Qt::MiddleButton, {}, under + QPoint(40, 25));
+    QVERIFY(QLineF(at(150, 60), under + QPoint(40, 25)).length() < 2);
+    QVERIFY(sheet.result().isEmpty());
+    QTest::keyClick(&window, Qt::Key_F);
+    QVERIFY(std::abs(view->zoom() - 1) < 1e-6);
+
+    // A hidden layer is not drawn and not there to click.
+    auto* layers = qobject_cast<loupe::app::sheet::SheetLayers*>(sheet.layersObject());
+    for (int row = 0; row < layers->count(); ++row)
+        if (layers->data(layers->index(row), loupe::app::sheet::SheetLayers::NameRole).toString() == QStringLiteral("HIDDEN_IN_VIEW")) layers->setShown(row, false);
+    QCOMPARE(layers->hiddenCount(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(!edgeDrawn(rim.x(), rim.y()), 3000);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(rim.x(), rim.y()));
+    QVERIFY2(!value().contains(QStringLiteral("20 mm")), qPrintable(value()));
+
+    // Pages, by key and by row.
+    QTest::keyClick(&window, Qt::Key_PageDown);
+    QCOMPARE(sheet.page(), 1);
+    QVERIFY(sheet.result().isEmpty());
+    auto* next = findItemByObjectName(workspace, QStringLiteral("nextPage"));
+    QVERIFY(next != nullptr && next->isVisible());
+    QTest::mouseClick(&window, Qt::LeftButton, {}, next->mapToScene(next->boundingRect().center()).toPoint());
+    QCOMPARE(sheet.page(), 2);
+    QTRY_VERIFY_WITH_TIMEOUT(view->drawn(), 3000);
+}
+
+void QmlSmokeTest::aDrawingsTabHasNothingOfTheThreeDimensionalTools()
+{
+    QQmlEngine engine;
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_MAIN_QML_PATH)));
+    std::unique_ptr<QObject> object(component.create());
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* window = qobject_cast<QQuickWindow*>(object.get());
+    QVERIFY(window != nullptr);
+    QTRY_VERIFY_WITH_TIMEOUT(window->isExposed(), 3000);
+    QVERIFY(QMetaObject::invokeMethod(object.get(), "openStepFile",
+                                      Q_ARG(QVariant, QVariant::fromValue(QUrl::fromLocalFile(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf"))))));
+    auto* controller = object->property("controller").value<loupe::app::ApplicationController*>();
+    QVERIFY(controller != nullptr);
+    QTRY_VERIFY_WITH_TIMEOUT(controller->sheet().ready(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(findItemByObjectName(window->contentItem(), QStringLiteral("sheetView")) != nullptr, 3000);
+    auto* view = findItemByObjectName(window->contentItem(), QStringLiteral("sheetView"));
+    QTRY_VERIFY_WITH_TIMEOUT(view->isVisible(), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(view->property("drawn").toBool(), 5000);
+    for (const auto* name : {"inspectTreeSplitter", "viewCubeBody"}) {
+        const auto* item = findItemByObjectName(window->contentItem(), QString::fromLatin1(name));
+        QVERIFY2(item == nullptr || !item->isVisible(), name);
+    }
 }
 
 void QmlSmokeTest::drawingQueueThumbnailFlattensTheCapturedPreview()

@@ -40,6 +40,7 @@ Loupe is deliberately focused on the inspection controls engineers use repeatedl
 | Tool | Control level |
 | --- | --- |
 | **Open and review** | Open `.step` and `.stp` files from the picker, by dropping them onto the app, or by double-clicking them once Loupe is their default app (see above). Each file opens in its own tab, which keeps its view, selection and export queue while you work in another; drag tabs to reorder them, off the strip into a window of their own, or onto another Loupe window to move them there. Review inferred source units before import; keep working while staged geometry refinement reports progress. |
+| **2D drawings** | A `.dxf` or `.dwg` opens flat in its own tab, in Inspect, ready to measure: click an edge for its length, radius or diameter, two for the distance or angle between them, inside a closed outline for its area and perimeter (without its holes), or see where it is not closed. Pages list a file's sheets, Layers hides them one by one, and **Drawn in** says what unit sizes are in and lets you correct it. Middle-drag pans, the wheel zooms at the pointer. What cannot be shown, and dimensions whose typed text is not the size drawn, are listed. The file is never changed. |
 | **Strip parts from an assembly** | Hide the parts to drop (search, multi-select, Hide or Isolate), then File → Export Assembly Without Hidden Parts… writes the rest as one STEP file, keeping the assembly tree, names, placements, colours and the source unit. Empty subassemblies are dropped. |
 | **Assembly navigation** | Find a part by name (`Ctrl/Cmd+F`), expand or collapse assemblies (or all at once), and widen the tree by dragging its edge. Hover to pre-highlight, select one or many occurrences (⌘/Ctrl-click to add one, Shift-click for a range), fit, isolate, hide, or make semi-transparent; the tree shows what is hidden or transparent, and each row toggles both. Show all, and recolour a single occurrence or a shared definition. |
 | **Transparency** | A transparent part starts at 45% opacity; the **Opacity** slider in Properties sets it anywhere from 10%, and **Show edges when transparent** keeps or drops its outline. Once a selection is transparent, the menus offer **Make opaque**. A transparent part stays selectable; **Selectable in the view** (Properties, or **Make unselectable** in the right-click menus) lets clicks pass through a part to what is behind it, and the tree still selects it. |
@@ -125,7 +126,8 @@ Useful shortcuts:
 | `V` | Open saved views |
 | `E` | Open the exploded view; `Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` undo / redo a move while it is open |
 | `1`, `2`, `3` | Solid, Solid + Edges, Edges Only |
-| `Ctrl/Cmd+O` | Open STEP (in a new tab if one is already open) |
+| `Ctrl/Cmd+O` | Open a STEP, DXF or DWG file (in a new tab if one is already open) |
+| `Page Up` / `Page Down` | Previous or next page of a 2D drawing |
 | `Ctrl/Cmd+W` | Close tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `Escape` | Cancel the active manipulation or task state |

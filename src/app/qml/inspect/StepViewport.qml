@@ -4099,7 +4099,7 @@ Item {
                  && !root.isTextEditFocused()
         onActivated: root.copyAsTransparentPicture()
     }
-    // Ctrl/Cmd+O is owned by the File > Open STEP… menu item (Main.qml) so
+    // Ctrl/Cmd+O is owned by the File > Open… menu item (Main.qml) so
     // there is exactly one shortcut registration for it at window scope.
     Shortcut {
         sequence: "Esc"

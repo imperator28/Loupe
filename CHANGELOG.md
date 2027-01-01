@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **DXF and DWG drawings open in their own tab**, flat and ready to measure. A file with several
+  sheets lists them as pages (Page Up / Page Down), each showing the model through its own views;
+  layers can be hidden one by one. Click an edge for its length, radius or diameter, two for the
+  distance or angle between them, and inside a closed outline for its area and perimeter without
+  its holes, or to see where it is not closed. Sizes inside a scaled view are real sizes. The
+  panel says what unit the file is drawn in and lets you set it, what in the file is not shown,
+  and which dimensions have typed text that is not the size drawn. Middle-drag pans, the wheel
+  zooms at the pointer. The file is never changed (#57).
 - **Rename parts and sub-assemblies**: F2 or double-click in the assembly tree, or Rename… in the
   menus and Properties. A new name goes to every copy, or to this copy only, shows everywhere in
   Loupe and is written to STEP files and used for exported file names. The file's own name stays

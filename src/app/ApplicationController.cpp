@@ -95,6 +95,32 @@ ApplicationController::ApplicationController(const QString& workerExecutable, co
     : QObject(parent)
     , workerExecutable_(workerExecutable)
 {
+    connect(&sheet_, &sheet::SheetController::opened, this, [this] {
+        forgetSession();
+        if (pendingUnitOverride_) sheet_.setUnit(*pendingUnitOverride_);
+        documentState_ = DocumentState::SheetReady;
+        markOpenMilestone(openViewMs_);
+        markOpenMilestone(openFullMs_);
+        setImportProgress(tr("Ready"), 1);
+        emit documentStateChanged();
+        recordOpen();
+    });
+    connect(&sheet_, &sheet::SheetController::failed, this, [this](const QString& message) {
+        forgetSession();
+        setErrorMessage(message);
+        documentState_ = DocumentState::Invalid;
+        setImportProgress({}, 1);
+        emit documentStateChanged();
+    });
+    // A unit the user gives a drawing that has none is remembered for that file.
+    connect(&sheet_, &sheet::SheetController::unitChosen, this, [this](const QString& unit) {
+        if (!overrideStore_ || !pendingSource_ || documentState_ != DocumentState::SheetReady) return;
+        try {
+            overrideStore_->put(*pendingSource_, cache::UnitOverride{unit, 1.0, QStringLiteral("drawing")});
+        } catch (const std::exception&) {
+            // It stands for as long as the file is open.
+        }
+    });
     try {
         cacheStore_ = std::make_unique<cache::CacheStore>(cacheRoot, 512LL * 1024LL * 1024LL);
         overrideStore_ = std::make_unique<cache::OverrideStore>(QDir(cacheRoot).filePath(QStringLiteral("unit-overrides.sqlite")));
@@ -602,12 +628,15 @@ void ApplicationController::openFile(const QUrl& file)
     }
     const QFileInfo sourceFile(file.toLocalFile());
     const auto suffix = sourceFile.suffix().toLower();
-    if (suffix != QStringLiteral("step") && suffix != QStringLiteral("stp")) {
-        setErrorMessage(tr("Loupe can open STEP files with a .step or .stp extension."));
+    const auto sheet = sheet::SheetController::opens(sourceFile.fileName());
+    if (!sheet && suffix != QStringLiteral("step") && suffix != QStringLiteral("stp")) {
+        setErrorMessage(tr("Loupe opens STEP (.step, .stp), DXF and DWG files."));
         documentState_ = DocumentState::Invalid;
         emit documentStateChanged();
         return;
     }
+    isSheet_ = sheet;
+    sheet_.close();
     viewerPresentation_ = ViewerPresentation::Full;
     sectionController_.setEnabled(false);
     measurementController_.clearPicks();
@@ -644,7 +673,7 @@ void ApplicationController::openFile(const QUrl& file)
     }
     pendingUnitOverride_.reset();
     if (overrideStore_) {
-        if (const auto stored = overrideStore_->get(*pendingSource_); stored && (stored->unit == QStringLiteral("mm") || stored->unit == QStringLiteral("in"))) {
+        if (const auto stored = overrideStore_->get(*pendingSource_); stored && (isSheet_ || stored->unit == QStringLiteral("mm") || stored->unit == QStringLiteral("in"))) {
             pendingUnitOverride_ = stored->unit;
         }
     }
@@ -716,6 +745,10 @@ void ApplicationController::openFile(const QUrl& file)
     emit modelExtentChanged();
     emit effectiveUnitChanged();
     emit cacheHitChanged();
+    if (isSheet_) {
+        openSheet();
+        return;
+    }
     if (cacheStore_ && !pendingUnitOverride_) {
         if (const auto cached = cacheStore_->readSnapshotForSource(*pendingSource_, kImporterVersion, kMeshProfile)) {
             openSnapshot(*cached);
@@ -774,6 +807,14 @@ void ApplicationController::openFile(const QUrl& file)
 #endif
     platform::startupMark("worker launching");
     workerProcess_->start(launchWorker, {QStringLiteral("--server-name"), serverName_});
+}
+
+// A 2D drawing: read in this process, in well under a second, so there is no importer to start.
+void ApplicationController::openSheet()
+{
+    setImportProgress(tr("Opening drawing"), 0.1);
+    emit documentStateChanged();
+    sheet_.open(pendingPath_);
 }
 
 void ApplicationController::cancelImport()
@@ -1098,6 +1139,10 @@ QVariantMap ApplicationController::sessionState()
     if (documentPath_.isEmpty()) return {};
     QVariantMap state{{QStringLiteral("path"), documentPath_},
                       {QStringLiteral("workspace"), static_cast<int>(workspace_)}};
+    if (documentState_ == DocumentState::SheetReady && pendingSource_) {
+        state.insert(QStringLiteral("source"), pendingSource_->hash);
+        state.insert(QStringLiteral("sheet"), sheet_.state());
+    }
     if (documentState_ != DocumentState::TreeReady || !pendingSource_) return state;
     sessionCamera_.clear();
     emit sessionStateRequested();
@@ -1134,6 +1179,7 @@ void ApplicationController::openSession()
     setWorkspace(static_cast<Workspace>(std::clamp(session_.value(QStringLiteral("workspace")).toInt(), 0, static_cast<int>(Workspace::Drawing))));
     restoredCamera_ = session_.value(QStringLiteral("camera")).toMap();
     emit restoredCameraChanged();
+    sheet_.restoreState(session_.value(QStringLiteral("sheet")).toMap());
     openFile(QUrl::fromLocalFile(documentPath_));
     // The file has changed since: what was picked on it may be somewhere else now.
     if (pendingSource_ && pendingSource_->hash != session_.value(QStringLiteral("source")).toString()) forgetSession();

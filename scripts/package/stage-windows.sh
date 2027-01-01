@@ -21,6 +21,8 @@ cp "$(dirname "$EXE")"/*.dll "$dest/" 2>/dev/null || true
 # The app launches loupe-worker.exe for all STEP import and geometry work; the *.dll glob
 # above never picks it up, and releases once shipped without it.
 cp "$(dirname "$EXE")/loupe-worker.exe" "$dest/"
+# Likewise loupe-dwg.exe, which reads DWG drawings.
+cp "$(dirname "$EXE")/loupe-dwg.exe" "$dest/"
 
 VCPKG_INSTALLED="build/${preset}/vcpkg_installed/${triplet}"
 WINDEPLOY=$(find "$VCPKG_INSTALLED/tools" -name windeployqt.exe 2>/dev/null | head -1)

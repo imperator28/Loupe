@@ -43,6 +43,9 @@ private slots:
     void inspectIsDefaultWorkspace();
     void tabsOpenAFileIntoAnEmptyTabOrANewOne();
     void comesBackAsItWasLeftAfterARestart();
+    void aDrawingOpensPageByPageAndComesBackAsItWas_data();
+    void aDrawingOpensPageByPageAndComesBackAsItWas();
+    void aDrawingThatCannotBeReadSaysWhy();
     void exportsTheAssemblyWithoutItsHiddenParts();
     void treeRowsReportHiddenAndPartlyHidden();
     void closingTabsAlwaysLeavesOneAndKeepsANeighbourActive();
@@ -682,6 +685,97 @@ void ApplicationControllerTest::comesBackAsItWasLeftAfterARestart()
         missing.openSession();
         QCOMPARE(missing.documentState(), loupe::app::DocumentState::Invalid);
         QVERIFY(!missing.errorMessage().isEmpty());
+    }
+}
+
+void ApplicationControllerTest::aDrawingOpensPageByPageAndComesBackAsItWas_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::newRow("dxf") << QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf");
+#ifdef LOUPE_DWG_PATH
+    QTest::newRow("dwg") << QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dwg");
+#endif
+}
+
+void ApplicationControllerTest::aDrawingOpensPageByPageAndComesBackAsItWas()
+{
+#ifdef LOUPE_DWG_PATH
+    qputenv("LOUPE_DWG_CONVERTER", LOUPE_DWG_PATH);
+#endif
+    QFETCH(QString, file);
+    using loupe::app::DocumentState;
+    const auto value = [](const loupe::app::sheet::SheetController& sheet) { return sheet.result().value(QStringLiteral("value")).toString(); };
+    QTemporaryDir cache;
+    QVariantMap left;
+    {
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+        controller.openFile(QUrl::fromLocalFile(file));
+        QVERIFY(controller.isSheet());
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.importInProgress(), 10'000);
+        QVERIFY2(controller.documentState() == DocumentState::SheetReady, qPrintable(controller.errorMessage()));
+        QVERIFY(controller.openTiming().value(QStringLiteral("viewMs")).toLongLong() >= 0);
+        auto& sheet = controller.sheet();
+        QStringList names;
+        for (const auto& page : sheet.pages()) names += page.toMap().value(QStringLiteral("name")).toString();
+        QCOMPARE(names, (QStringList{QStringLiteral("Model"), QStringLiteral("General 总图"), QStringLiteral("Detail"), QStringLiteral("Turned")}));
+        QCOMPARE(sheet.unit(), QStringLiteral("mm"));
+        QVERIFY(sheet.unitKnown());
+
+        // The edge of the 50 mm hole.
+        sheet.setPage(0);
+        sheet.clickAt({60 + 25 * 0.6, 60 + 25 * 0.8}, 0.5);
+        QVERIFY2(value(sheet).contains(QStringLiteral("50 mm")), qPrintable(value(sheet)));
+        // In another unit it is another size, and the file is asked about again only if told.
+        sheet.setUnit(QStringLiteral("in"));
+        QVERIFY2(value(sheet).contains(QStringLiteral("50 in")) || value(sheet).contains(QStringLiteral("1270")), qPrintable(value(sheet)));
+        sheet.setUnit(QStringLiteral("cm"));
+
+        sheet.setPage(2);
+        auto* layers = qobject_cast<loupe::app::sheet::SheetLayers*>(sheet.layersObject());
+        QVERIFY(layers->count() > 1);
+        layers->setShown(1, false);
+        QCOMPARE(layers->hiddenCount(), 1);
+        sheet.setView({{12, 34}, 5});
+        left = controller.sessionState();
+        QVERIFY(!left.isEmpty());
+    }
+    loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+    controller.setSession(left);
+    controller.openSession();
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.importInProgress() && controller.documentState() == DocumentState::SheetReady, 10'000);
+    auto& sheet = controller.sheet();
+    QCOMPARE(sheet.page(), 2);
+    QCOMPARE(sheet.unit(), QStringLiteral("cm"));
+    QCOMPARE(qobject_cast<loupe::app::sheet::SheetLayers*>(sheet.layersObject())->hiddenCount(), 1);
+    QCOMPARE(sheet.view().centre.y, 34.0);
+    QCOMPARE(sheet.view().scale, 5.0);
+
+    // A model in the same tab afterwards has nothing of the drawing left.
+    const auto fixture = loupe::tests::writeTwoDefinitionAssembly(QStringLiteral("controller-after-sheet.step").toStdString());
+    controller.openFile(QUrl::fromLocalFile(QFileInfo(QString::fromStdString(fixture.string())).absoluteFilePath()));
+    QVERIFY(!controller.isSheet());
+    QVERIFY(!sheet.ready());
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.importInProgress() && controller.documentState() == DocumentState::TreeReady, 10'000);
+}
+
+void ApplicationControllerTest::aDrawingThatCannotBeReadSaysWhy()
+{
+#ifdef LOUPE_DWG_PATH
+    qputenv("LOUPE_DWG_CONVERTER", LOUPE_DWG_PATH);
+#endif
+    QTemporaryDir folder;
+    for (const auto& [name, bytes] : {std::pair{"empty.dxf", QByteArray()}, std::pair{"words.dxf", QByteArray("This is not a drawing.\n")},
+                                      std::pair{"cut.dwg", QByteArray("AC1032").append(QByteArray(200, '\0'))}, std::pair{"old.dwg", QByteArray("AC1004").append(QByteArray(9000, '\0'))}}) {
+        QFile file(folder.filePath(QString::fromLatin1(name)));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(bytes);
+        file.close();
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), folder.filePath(QStringLiteral("cache")));
+        controller.openFile(QUrl::fromLocalFile(file.fileName()));
+        QTRY_VERIFY2_WITH_TIMEOUT(!controller.importInProgress(), name, 10'000);
+        QCOMPARE(controller.documentState(), loupe::app::DocumentState::Invalid);
+        QVERIFY2(controller.errorMessage().size() > 10, name);
+        QVERIFY(!controller.sheet().ready());
     }
 }
 

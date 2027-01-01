@@ -30,6 +30,7 @@
 #include "app/tools/MeasurementController.h"
 #include "app/tools/ExplodeController.h"
 #include "app/tools/SectionController.h"
+#include "app/sheet/SheetController.h"
 #include "app/worker/WorkerClient.h"
 
 namespace loupe::app {
@@ -44,7 +45,8 @@ Q_ENUM_NS(Workspace)
 enum class InspectorMode { Document, Component };
 Q_ENUM_NS(InspectorMode)
 
-enum class DocumentState { Empty, Opening, TreeReady, WorkerFailed, Invalid };
+// SheetReady: a 2D drawing is open, and there is no model.
+enum class DocumentState { Empty, Opening, TreeReady, WorkerFailed, Invalid, SheetReady };
 Q_ENUM_NS(DocumentState)
 
 enum class ViewerPresentation { Full, Isolate, Ghost };
@@ -129,6 +131,9 @@ class ApplicationController : public QObject {
     // Solid (0), Solid + Edges (1) or Edges Only (2), shared by every viewport so a mode
     // chosen in one workspace is the mode in the next.
     Q_PROPERTY(int renderMode READ renderMode WRITE setRenderMode NOTIFY renderModeChanged)
+    // A DXF or DWG: shown flat in place of the 3D view, with what is measured on it.
+    Q_PROPERTY(bool isSheet READ isSheet NOTIFY documentStateChanged)
+    Q_PROPERTY(QObject* sheet READ sheetObject CONSTANT)
     Q_PROPERTY(QObject* measurement READ measurementController CONSTANT)
     Q_PROPERTY(QObject* section READ sectionController CONSTANT)
     Q_PROPERTY(QObject* explode READ explodeControllerObject CONSTANT)
@@ -163,6 +168,9 @@ public:
     [[nodiscard]] const QStringList& selectedNodeIds() const noexcept { return selectedNodeIds_; }
     [[nodiscard]] int selectedNodeCount() const noexcept { return static_cast<int>(selectedNodeIds_.size()); }
     [[nodiscard]] DocumentState documentState() const noexcept { return documentState_; }
+    [[nodiscard]] bool isSheet() const noexcept { return isSheet_; }
+    [[nodiscard]] QObject* sheetObject() noexcept { return &sheet_; }
+    [[nodiscard]] sheet::SheetController& sheet() noexcept { return sheet_; }
     [[nodiscard]] const QString& errorMessage() const noexcept { return errorMessage_; }
     [[nodiscard]] const QString& snapshotJson() const noexcept { return snapshotJson_; }
     [[nodiscard]] models::AssemblyTreeModel* assemblyTreeModel() noexcept { return &assemblyTreeModel_; }
@@ -455,6 +463,7 @@ private:
     void applyDisplay(const QVariantMap& state);
     void applySession();
     void forgetSession();
+    void openSheet();
     [[nodiscard]] QStringList geometryNodesForAction(const QString& nodeId) const;
     [[nodiscard]] QStringList geometryNodesForSelection() const;
     [[nodiscard]] QStringList geometryNodesForScope(const QString& scope) const;
@@ -644,6 +653,8 @@ private:
     tools::CaptureController captureController_{this};
     exporting::ExportWorkspaceController exportWorkspaceController_{this};
     drawing::DrawingWorkspaceController drawingWorkspaceController_{this};
+    sheet::SheetController sheet_;
+    bool isSheet_{false};
 };
 
 } // namespace loupe::app

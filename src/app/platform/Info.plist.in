@@ -80,6 +80,20 @@
 				<string>stp</string>
 			</array>
 		</dict>
+		<!-- Offered under Open With for drawings; the CAD app that owns them stays the default. -->
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>CAD drawing</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>dxf</string>
+				<string>dwg</string>
+			</array>
+		</dict>
 	</array>
 </dict>
 </plist>

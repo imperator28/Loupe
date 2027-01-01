@@ -82,3 +82,9 @@ loupe_enable_warnings(loupe-sheet)
 if(MSVC)
     target_compile_options(loupe-sheet PRIVATE /utf-8) # labels such as ΔX
 endif()
+# Names in old drawings are in an old code page, which the app converts with iconv: a library of
+# its own on macOS.
+if(NOT WIN32)
+    find_package(Iconv REQUIRED)
+    target_link_libraries(loupe-sheet INTERFACE Iconv::Iconv)
+endif()

@@ -53,6 +53,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install .NET (builds the DWG reader)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
       - name: Enable the MSVC toolchain
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
@@ -123,6 +128,7 @@ jobs:
             -DVCPKG_TARGET_TRIPLET="${{ matrix.vcpkg_triplet }}" \
             -DVCPKG_HOST_TRIPLET="${{ matrix.vcpkg_triplet }}" \
             -DVCPKG_OVERLAY_TRIPLETS="${{ github.workspace }}/triplets" \
+            -DLOUPE_DWG=ON \
             -DVCPKG_INSTALL_OPTIONS="${{ matrix.vcpkg_install_options }}"
 
       # Unique key per run plus if: always() means every run — including one
@@ -204,6 +210,7 @@ jobs:
           # Confirm the import worker made it into the bundle — its absence is
           # what broke STEP import in v0.1.1.
           test -f "$STAGE/Loupe.app/Contents/MacOS/loupe-worker"
+          test -f "$STAGE/Loupe.app/Contents/MacOS/loupe-dwg"
           ditto -c -k --keepParent "$STAGE" loupe-macos-arm64.zip
 
       - name: Launch the packaged app (macOS)

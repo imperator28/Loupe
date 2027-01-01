@@ -164,6 +164,7 @@ struct Region final {
     double area{};
     double perimeter{};
     int holes{};
+    double scale{1}; // of the view it is in, on a sheet: the loops and gaps are as on the sheet
     std::vector<std::vector<Vec>> loops; // the outside, then the holes, to show
     // Where it is open, when closing these gaps would close it.
     std::vector<std::pair<Vec, Vec>> gaps;

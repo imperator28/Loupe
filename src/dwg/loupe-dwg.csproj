@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Turns a DWG into DXF for Loupe, which reads DXF itself. Built ahead of time into one
+       program that needs no .NET on the computer it runs on. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>loupe-dwg</AssemblyName>
+    <RootNamespace>Loupe.Dwg</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <StripSymbols>true</StripSymbols>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- ACadSharp finds its own classes by reflection; all of it is kept (TrimmerRootAssembly),
+         so its warnings about that do not apply. -->
+    <NoWarn>$(NoWarn);IL2104;IL3053</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ACadSharp" Version="[3.8.67]" />
+    <TrimmerRootAssembly Include="ACadSharp" />
+  </ItemGroup>
+</Project>

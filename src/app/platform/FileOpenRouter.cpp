@@ -23,10 +23,11 @@ namespace {
 
 constexpr int kForwardTimeoutMs = 2'000;
 
-bool isStepFile(const QString& path)
+bool isSupportedFile(const QString& path)
 {
     const auto suffix = QFileInfo(path).suffix().toLower();
-    return suffix == QStringLiteral("step") || suffix == QStringLiteral("stp");
+    return suffix == QStringLiteral("step") || suffix == QStringLiteral("stp")
+        || suffix == QStringLiteral("dxf") || suffix == QStringLiteral("dwg");
 }
 
 } // namespace
@@ -45,7 +46,7 @@ QStringList FileOpenRouter::stepFilesIn(const QStringList& arguments)
     for (qsizetype index = 1; index < arguments.size(); ++index) {
         const auto& argument = arguments.at(index);
         if (argument.startsWith(QLatin1Char('-'))) continue;
-        if (isStepFile(argument)) files.append(QFileInfo(argument).absoluteFilePath());
+        if (isSupportedFile(argument)) files.append(QFileInfo(argument).absoluteFilePath());
     }
     return files;
 }
@@ -129,7 +130,7 @@ void FileOpenRouter::setWindowProvider(std::function<QObject*()> provider)
 void FileOpenRouter::open(const QStringList& files)
 {
     for (const auto& file : files)
-        if (isStepFile(file)) deliver(QUrl::fromLocalFile(file));
+        if (isSupportedFile(file)) deliver(QUrl::fromLocalFile(file));
 }
 
 bool FileOpenRouter::eventFilter(QObject* watched, QEvent* event)
@@ -137,7 +138,7 @@ bool FileOpenRouter::eventFilter(QObject* watched, QEvent* event)
     if (event->type() == QEvent::FileOpen) {
         const auto* fileOpen = static_cast<QFileOpenEvent*>(event);
         const auto url = fileOpen->url().isValid() ? fileOpen->url() : QUrl::fromLocalFile(fileOpen->file());
-        if (isStepFile(url.toLocalFile())) {
+        if (isSupportedFile(url.toLocalFile())) {
             deliver(url);
             return true;
         }

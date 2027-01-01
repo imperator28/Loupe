@@ -319,6 +319,7 @@ Region regionAt(const Scene& scene, const Shown& shown, Vec at)
     const auto real = [scale](Region found) {
         found.area /= scale * scale;
         found.perimeter /= scale;
+        found.scale = scale;
         return found;
     };
     for (const auto& item : scene.items) {
