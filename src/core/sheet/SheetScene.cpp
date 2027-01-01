@@ -28,13 +28,18 @@ public:
     }
     void run()
     {
-        s_.items.reserve(d_.entities.size());
-        s_.prims.reserve(d_.prims.size());
-        for (std::size_t i = 0; i < d_.entities.size(); ++i) {
-            entity_ = static_cast<std::uint32_t>(i);
-            annotation_ = false;
-            add(d_.entities[i], nullptr, {}, 0);
+        if (s_.page >= d_.pages.size()) return;
+        const auto& page = d_.pages[s_.page];
+        s_.items.reserve(page.entityCount);
+        // What is in the model shows through the sheet's windows, and the sheet's own over it.
+        for (auto i = page.firstEntity; i < page.firstEntity + page.entityCount; ++i) {
+            view_ = d_.entities[i].viewport;
+            if (view_ < 0) continue;
+            for (const auto& model : d_.pages)
+                if (model.model) addAll(model, &d_.viewports[static_cast<std::size_t>(view_)].place);
         }
+        view_ = -1;
+        addAll(page, nullptr);
         s_.entityBoxes.resize(d_.entities.size());
         for (const auto& item : s_.items) s_.entityBoxes[item.entity].add(item.box);
         for (const auto& item : s_.items)
@@ -47,7 +52,17 @@ private:
     Scene& s_;
     const Document& d_;
     std::uint32_t entity_{};
+    std::int32_t view_{-1};
     bool annotation_{false};
+
+    void addAll(const Page& page, const Affine* frame)
+    {
+        for (auto i = page.firstEntity; i < page.firstEntity + page.entityCount; ++i) {
+            entity_ = i;
+            annotation_ = false;
+            add(d_.entities[i], frame, {}, 0);
+        }
+    }
 
     void add(const Entity& entity, const Affine* frame, const Inherited& from, int depth)
     {
@@ -65,8 +80,12 @@ private:
         own.linetype = entity.linetype == kByLayer ? layerStyle.linetype : entity.linetype == kByBlock ? from.linetype : entity.linetype;
         own.lineweight = entity.lineweight == kByLayer ? layerStyle.lineweight : entity.lineweight == kByBlock ? from.lineweight : entity.lineweight;
 
+        const auto* view = view_ >= 0 ? &d_.viewports[static_cast<std::size_t>(view_)] : nullptr;
+        if (view && std::find(view->hiddenLayers.begin(), view->hiddenLayers.end(), layer) != view->hiddenLayers.end()) return;
+
         Item item;
         item.entity = entity_;
+        item.view = view_;
         item.first = static_cast<std::uint32_t>(s_.prims.size());
         item.layer = layer;
         item.color = own.color;
@@ -128,6 +147,13 @@ private:
             s_.prims.push_back(prim);
         }
         item.count = static_cast<std::uint32_t>(s_.prims.size()) - item.first;
+        if (view && item.box.valid()) {
+            if (item.box.intersects(view->window)) item.box = item.box.within(view->window);
+            else {
+                s_.prims.resize(item.first);
+                item.count = 0;
+            }
+        }
         if (item.count > 0 && item.box.valid()) s_.items.push_back(item);
 
         for (auto i = entity.firstPrim; i < entity.firstPrim + entity.primCount; ++i) {
@@ -232,8 +258,15 @@ Box textBox(const Text& text)
 
 Scene buildScene(std::shared_ptr<const Document> document)
 {
+    const auto page = document->openPage;
+    return buildScene(std::move(document), page);
+}
+
+Scene buildScene(std::shared_ptr<const Document> document, const std::size_t page)
+{
     Scene scene;
     scene.document = document;
+    scene.page = page;
     Builder(scene, *document).run();
     return scene;
 }
@@ -433,6 +466,69 @@ void dash(const std::vector<Vec>& points, const std::vector<double>& pattern, do
     }
 }
 
+namespace {
+
+// The part of a line within a box, or false.
+bool clip(Vec& a, Vec& b, const Box& box)
+{
+    double low = 0;
+    double high = 1;
+    const auto d = b - a;
+    const auto narrow = [&](double from, double delta, double least, double most) {
+        if (delta == 0) return from >= least && from <= most;
+        auto s = (least - from) / delta;
+        auto t = (most - from) / delta;
+        if (s > t) std::swap(s, t);
+        low = std::max(low, s);
+        high = std::min(high, t);
+        return low <= high;
+    };
+    if (!narrow(a.x, d.x, box.minX, box.maxX) || !narrow(a.y, d.y, box.minY, box.maxY)) return false;
+    b = a + d * high;
+    a = a + d * low;
+    return true;
+}
+
+void clipTriangles(std::vector<Vec>& triangles, const Box& box)
+{
+    std::vector<Vec> result;
+    std::vector<Vec> shape;
+    std::vector<Vec> next;
+    for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
+        shape.assign(triangles.begin() + static_cast<std::ptrdiff_t>(i), triangles.begin() + static_cast<std::ptrdiff_t>(i) + 3);
+        // Cut by each side in turn; `depth` is how far inside it a point is.
+        for (int side = 0; side < 4 && !shape.empty(); ++side) {
+            const auto depth = [&](Vec p) { return side == 0 ? p.x - box.minX : side == 1 ? box.maxX - p.x : side == 2 ? p.y - box.minY : box.maxY - p.y; };
+            next.clear();
+            for (std::size_t p = 0; p < shape.size(); ++p) {
+                const auto a = shape[p];
+                const auto b = shape[(p + 1) % shape.size()];
+                const auto da = depth(a);
+                const auto db = depth(b);
+                if (da >= 0) next.push_back(a);
+                if ((da >= 0) != (db >= 0)) next.push_back(a + (b - a) * (da / (da - db)));
+            }
+            shape.swap(next);
+        }
+        for (std::size_t p = 1; p + 1 < shape.size(); ++p) result.insert(result.end(), {shape[0], shape[p], shape[p + 1]});
+    }
+    triangles.swap(result);
+}
+
+// Whether a point is in the window an item is seen through.
+bool seenAt(const Scene& scene, const Item& item, Vec at)
+{
+    return item.view < 0 || scene.document->viewports[static_cast<std::size_t>(item.view)].window.contains(at);
+}
+
+double scaleOf(const Scene& scene, std::uint32_t item)
+{
+    const auto view = item < scene.items.size() ? scene.items[item].view : -1;
+    return view < 0 ? 1 : scene.document->viewports[static_cast<std::size_t>(view)].scale;
+}
+
+} // namespace
+
 Mesh buildMesh(const Scene& scene, const Shown& shown, const MeshOptions& options)
 {
     Mesh mesh;
@@ -446,7 +542,9 @@ Mesh buildMesh(const Scene& scene, const Shown& shown, const MeshOptions& option
     std::vector<Vec> triangles;
     const auto local = [&](Vec p) { return std::pair{static_cast<float>(p.x - mesh.origin.x), static_cast<float>(p.y - mesh.origin.y)}; };
 
+    const Box* window = nullptr; // what the item is seen through
     const auto segment = [&](Vec a, Vec b, float pixels, float units, std::uint32_t rgba) {
+        if (window && !clip(a, b, *window)) return;
         auto along = unit(b - a);
         if (along.x == 0 && along.y == 0) along = {1, 0};
         const auto base = static_cast<std::uint32_t>(mesh.corners.size());
@@ -463,6 +561,7 @@ Mesh buildMesh(const Scene& scene, const Shown& shown, const MeshOptions& option
     const auto area = [&](const std::vector<std::vector<Vec>>& loops, std::uint32_t rgba) {
         triangles.clear();
         triangulate(loops, triangles);
+        if (window) clipTriangles(triangles, *window);
         for (const auto& p : triangles) {
             const auto [x, y] = local(p);
             mesh.triangles.push_back(static_cast<std::uint32_t>(mesh.corners.size()));
@@ -473,6 +572,7 @@ Mesh buildMesh(const Scene& scene, const Shown& shown, const MeshOptions& option
     for (std::size_t index = 0; index < scene.items.size(); ++index) {
         const auto& item = scene.items[index];
         if (!shown.has(item) || !item.box.intersects(options.region)) continue;
+        window = item.view >= 0 ? &scene.document->viewports[static_cast<std::size_t>(item.view)].window : nullptr;
         const auto rgba = options.color(item.color);
         // Plain lines are hairlines on screen; only clearly heavier ones look heavier.
         const auto weight = item.lineweight > 0 ? item.lineweight / 100.0 : 0.25;
@@ -513,6 +613,7 @@ Mesh buildMesh(const Scene& scene, const Shown& shown, const MeshOptions& option
             case Prim::Kind::Point: segment(prim.a, prim.a, pixels * 2, 0, rgba); break;
             case Prim::Kind::Text: {
                 const auto& text = scene.texts[prim.index];
+                if (window && !window->contains(text.frame.origin)) break;
                 const auto height = text.height * length(text.frame.v) * options.scale;
                 if (height >= options.minimumTextPixels) {
                     mesh.texts.push_back(prim.index);
@@ -641,7 +742,7 @@ std::optional<Hit> pick(const Scene& scene, const Shown& shown, Vec at, double t
     const Box near{at.x - tolerance, at.y - tolerance, at.x + tolerance, at.y + tolerance};
     for (std::size_t i = 0; i < scene.items.size(); ++i) {
         const auto& item = scene.items[i];
-        if (!item.box.intersects(near) || !shown.has(item)) continue;
+        if (!item.box.intersects(near) || !shown.has(item) || !seenAt(scene, item, at)) continue;
         for (auto p = item.first; p < item.first + item.count; ++p) {
             const auto& prim = scene.prims[p];
             if (prim.kind == Prim::Kind::Fill) {
@@ -692,19 +793,9 @@ std::vector<std::uint32_t> pickBox(const Scene& scene, const Shown& shown, const
             flatten(scene, prim, std::max(item.box.width(), item.box.height()) / 500, points);
             for (std::size_t i = 1; i < points.size() && s != 1; ++i) {
                 // Clip the piece to the box: anything left touches it.
-                double low = 0;
-                double high = 1;
-                const auto d = points[i] - points[i - 1];
-                const auto clip = [&](double from, double delta, double least, double most) {
-                    if (delta == 0) return from >= least && from <= most;
-                    auto a = (least - from) / delta;
-                    auto b = (most - from) / delta;
-                    if (a > b) std::swap(a, b);
-                    low = std::max(low, a);
-                    high = std::min(high, b);
-                    return low <= high;
-                };
-                if (clip(points[i - 1].x, d.x, box.minX, box.maxX) && clip(points[i - 1].y, d.y, box.minY, box.maxY)) s = 1;
+                auto from = points[i - 1];
+                auto to = points[i];
+                if (clip(from, to, box)) s = 1;
             }
         }
     }
@@ -786,7 +877,7 @@ Snap snap(const Scene& scene, const Shown& shown, Vec at, double tolerance, bool
     const Box window{at.x - tolerance, at.y - tolerance, at.x + tolerance, at.y + tolerance};
     for (std::size_t i = 0; i < scene.items.size(); ++i) {
         const auto& item = scene.items[i];
-        if (!item.box.intersects(window) || !shown.has(item)) continue;
+        if (!item.box.intersects(window) || !shown.has(item) || !seenAt(scene, item, at)) continue;
         for (auto p = item.first; p < item.first + item.count; ++p) {
             const auto& prim = scene.prims[p];
             if (prim.kind == Prim::Kind::Point) offer(SnapKind::End, prim.a, 1, i, p);
@@ -822,11 +913,12 @@ Snap snap(const Scene& scene, const Shown& shown, Vec at, double tolerance, bool
 
 // --- measuring --------------------------------------------------------------------------------
 
-Target targetOf(Vec point)
+Target targetOf(Vec point, const double scale)
 {
     Target target;
     target.kind = Target::Kind::Point;
     target.at = point;
+    target.scale = scale;
     return target;
 }
 
@@ -836,6 +928,7 @@ Target targetOf(const Scene& scene, const Hit& hit)
     const auto& prim = scene.prims[hit.prim];
     target.at = hit.at;
     target.item = hit.item;
+    target.scale = scaleOf(scene, hit.item);
     target.prim = hit.prim;
     if (prim.kind == Prim::Kind::Line) {
         target.kind = Target::Kind::Line;
@@ -851,7 +944,9 @@ Target targetOf(const Scene& scene, const Hit& hit)
     return target;
 }
 
-Measurement measure(const Scene& scene, const Target& target)
+namespace {
+
+Measurement measureOnPage(const Scene& scene, const Target& target)
 {
     Measurement m;
     if (target.kind == Target::Kind::None || target.kind == Target::Kind::Point) return m;
@@ -892,7 +987,7 @@ Measurement measure(const Scene& scene, const Target& target)
     return m;
 }
 
-Measurement measure(const Target& first, const Target& second)
+Measurement measureOnPage(const Target& first, const Target& second)
 {
     using Kind = Target::Kind;
     Measurement m;
@@ -957,6 +1052,30 @@ Measurement measure(const Target& first, const Target& second)
             m.details.push_back({"Gap", Quantity::Length, m.main.value - first.radius - second.radius});
         }
     }
+    return m;
+}
+
+// From what it is on the sheet to what it is.
+Measurement real(Measurement m, const double scale)
+{
+    const auto resize = [scale](Value& value) {
+        if (value.quantity == Quantity::Length) value.value /= scale;
+        if (value.quantity == Quantity::Area) value.value /= scale * scale;
+    };
+    resize(m.main);
+    for (auto& detail : m.details) resize(detail);
+    return m;
+}
+
+} // namespace
+
+Measurement measure(const Scene& scene, const Target& target) { return real(measureOnPage(scene, target), target.scale); }
+
+Measurement measure(const Target& first, const Target& second)
+{
+    auto m = measureOnPage(first, second);
+    if (std::abs(first.scale - second.scale) <= 1e-9 * first.scale) return real(std::move(m), first.scale);
+    m.onSheet = m.main.quantity == Quantity::Length;
     return m;
 }
 

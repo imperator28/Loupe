@@ -285,3 +285,79 @@ TEST_CASE("Dashes keep their length along a line")
     for (std::size_t i = 0; i + 1 < pieces.size(); i += 2) drawn += length(pieces[i + 1] - pieces[i]);
     CHECK(drawn == Approx(8)); // 3 + 3 + 2
 }
+
+namespace {
+
+// A 100 x 60 plate with a hole in the model, and two sheets. The first was left open: a border
+// and the plate at 1:2 in a window that cuts off its right end; the second has only a note line.
+std::string pagedFile()
+{
+    const auto layout = [](const std::string& name, const std::string& order, const std::string& record) {
+        return text({{0, "LAYOUT"}, {5, "F" + order}, {100, "AcDbPlotSettings"}, {1, ""}, {44, "420"}, {45, "297"}, {100, "AcDbLayout"}, {1, name}, {71, order}, {330, record}});
+    };
+    const auto onSheet = [](std::string entity) { return entity.insert(entity.find("\n8\n") + 1, "67\n1\n"); };
+    return text({{0, "SECTION"}, {2, "HEADER"}, {9, "$ACADVER"}, {1, "AC1015"}, {9, "$INSUNITS"}, {70, "4"}, {9, "$TILEMODE"}, {70, "0"}, {0, "ENDSEC"},
+                 {0, "SECTION"}, {2, "TABLES"}, {0, "TABLE"}, {2, "BLOCK_RECORD"}, {70, "3"}, {0, "BLOCK_RECORD"}, {5, "A0"}, {2, "*Model_Space"},
+                 {0, "BLOCK_RECORD"}, {5, "A1"}, {2, "*Paper_Space"}, {0, "BLOCK_RECORD"}, {5, "A2"}, {2, "*Paper_Space0"}, {0, "ENDTAB"}, {0, "ENDSEC"},
+                 {0, "SECTION"}, {2, "BLOCKS"}, {0, "BLOCK"}, {2, "*Paper_Space"}, {0, "ENDBLK"}, {0, "BLOCK"}, {2, "*Paper_Space0"}})
+        + onSheet(line(0, 0, 10, 0))
+        + text({{0, "ENDBLK"}, {0, "ENDSEC"}, {0, "SECTION"}, {2, "ENTITIES"}}) + rectangle(1000, 500, 100, 60) + circle(1050, 530, 10)
+        + onSheet(rectangle(0, 0, 420, 297))
+        + text({{0, "VIEWPORT"}, {67, "1"}, {8, "0"}, {10, "210"}, {20, "148"}, {40, "420"}, {41, "297"}, {68, "1"}, {69, "1"}, {12, "0"}, {22, "0"}, {45, "297"}})
+        + text({{0, "VIEWPORT"}, {67, "1"}, {8, "0"}, {10, "100"}, {20, "100"}, {40, "40"}, {41, "40"}, {68, "2"}, {69, "2"}, {12, "1030"}, {22, "530"},
+                {16, "0"}, {26, "0"}, {36, "1"}, {45, "80"}})
+        + text({{0, "ENDSEC"}, {0, "SECTION"}, {2, "OBJECTS"}}) + layout("Notes", "2", "A2") + layout("Assembly", "1", "A1") + layout("Empty", "3", "A9")
+        + text({{0, "ENDSEC"}, {0, "EOF"}});
+}
+
+} // namespace
+
+TEST_CASE("A file's sheets are its pages, and empty ones are left out")
+{
+    auto read = readDxf(pagedFile());
+    REQUIRE(read.ok);
+    const auto& pages = read.document.pages;
+    REQUIRE(pages.size() == 3);
+    CHECK(pages[0].model);
+    CHECK(pages[1].name == "Assembly");
+    CHECK(pages[1].paperWidth == Approx(420));
+    CHECK(pages[2].name == "Notes");
+    CHECK(read.document.openPage == 1);
+    const auto document = std::make_shared<const Document>(std::move(read.document));
+    CHECK(buildScene(document, 0).items.size() == 2);
+    CHECK(buildScene(document, 2).items.size() == 1);
+    CHECK(buildScene(document, 2).box.width() == Approx(10));
+    CHECK(buildScene(document, 9).items.empty());
+}
+
+TEST_CASE("The model on a sheet is cut off at its window, and measures its real size")
+{
+    auto read = readDxf(pagedFile());
+    REQUIRE(read.ok);
+    const auto scene = buildScene(std::make_shared<const Document>(std::move(read.document)));
+    const auto shown = everything(scene);
+    // The plate's left edge, 60 long, is 15 left of the window's middle... and its right end is outside it.
+    const auto left = targetAt(scene, {85, 100});
+    CHECK(measure(scene, left).main.value == Approx(60));
+    CHECK_FALSE(pick(scene, shown, {135, 100}, 1));
+    const auto hole = targetAt(scene, {115, 100});
+    CHECK(measure(scene, hole).main.value == Approx(20));
+    CHECK(measure(left, hole).main.value == Approx(50));
+    const auto inside = regionAt(scene, shown, {110, 100});
+    REQUIRE(inside.closed);
+    CHECK(inside.area == Approx(100 * std::numbers::pi).epsilon(1e-6));
+    // Between a view and the border there is only the distance on the sheet.
+    const auto border = targetAt(scene, {0, 100});
+    CHECK(measure(border, left).onSheet);
+    CHECK(measure(border, left).main.value == Approx(85));
+    // Nothing of the model is drawn outside its window.
+    MeshOptions options;
+    options.region = scene.box.grown(10);
+    options.color = [](const Color&) { return 0xFF000000U; };
+    const auto mesh = buildMesh(scene, shown, options);
+    for (const auto& corner : mesh.corners) {
+        const Vec at{static_cast<double>(corner.x) + mesh.origin.x, static_cast<double>(corner.y) + mesh.origin.y};
+        const auto onBorder = at.x < 1 || at.x > 419 || at.y < 1 || at.y > 296;
+        CHECK((onBorder || (at.x > 79.9 && at.x < 120.1 && at.y > 79.9 && at.y < 120.1)));
+    }
+}

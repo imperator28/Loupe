@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <numbers>
+#include <map>
 #include <unordered_map>
 #include <utility>
 
@@ -163,13 +164,12 @@ public:
             else if (pair.value == "TABLES") tables();
             else if (pair.value == "BLOCKS") blocks();
             else if (pair.value == "ENTITIES") entities();
+            else if (pair.value == "OBJECTS") objects();
             else skipSection();
         }
         d_.truncated = any && !finished;
         linkBlocks();
-        // A file with only a sheet in it shows that sheet.
-        if (d_.entities.empty() && !paper_.empty()) d_.entities = std::move(paper_);
-        else d_.paperEntities = static_cast<int>(paper_.size());
+        linkPages();
         return any;
     }
 
@@ -177,7 +177,20 @@ private:
     Document& d_;
     Cursor cursor_;
     std::vector<Pair> pairs_;
-    std::vector<Entity> paper_;
+    // Entities on sheets, by the sheet's block; those in the ENTITIES section are on the sheet
+    // that was open, unless they name their own.
+    std::map<std::string, std::vector<Entity>> sheets_;
+    struct Layout final {
+        std::string name;
+        int order{};
+        std::uint64_t record{};
+        double width{};
+        double height{};
+    };
+    std::vector<Layout> layouts_;
+    std::unordered_map<std::uint64_t, std::string> recordNames_;
+    std::unordered_map<std::uint64_t, std::uint32_t> layerHandles_;
+    bool sheetOpen_{false};
     std::unordered_map<std::string, std::uint32_t> layerIndex_;
     std::unordered_map<std::string, std::int32_t> linetypeIndex_{{"CONTINUOUS", 0}};
     std::unordered_map<std::string, std::uint32_t> styleIndex_{{"STANDARD", 0}};
@@ -211,6 +224,7 @@ private:
             }
             if (name == "$ACADVER" && pair.value.size() > 2) d_.version = integer(pair.value.substr(2));
             else if (name == "$DWGCODEPAGE") d_.codepage = pair.value;
+            else if (name == "$TILEMODE") sheetOpen_ = integer(pair.value) == 0;
             else if (name == "$INSUNITS") d_.insUnits = integer(pair.value);
             else if (name == "$MEASUREMENT") d_.measurement = integer(pair.value);
             else if (name == "$LTSCALE") d_.linetypeScale = number(pair.value) > 0 ? number(pair.value) : 1;
@@ -293,6 +307,7 @@ private:
             noteHandle();
             if (type == "LAYER") {
                 const auto index = layer(text(2));
+                layerHandles_[handleOf(text(5))] = index;
                 auto& item = d_.layers[index];
                 const auto color = whole(62, 7);
                 item.color = colorOf(color);
@@ -320,8 +335,10 @@ private:
                 item.arrow = real(41, 2.5);
                 item.scale = real(40, 1) > 0 ? real(40, 1) : 1;
                 noteHandle(105);
-            } else if (type == "BLOCK_RECORD" && upper(text(2)) == "*MODEL_SPACE") {
-                d_.marks.modelSpaceRecord = handleOf(text(5));
+            } else if (type == "BLOCK_RECORD") {
+                const auto name = upper(text(2));
+                if (name == "*MODEL_SPACE") d_.marks.modelSpaceRecord = handleOf(text(5));
+                if (name.starts_with("*PAPER_SPACE")) recordNames_[handleOf(text(5))] = name;
             }
         }
     }
@@ -353,7 +370,11 @@ private:
             } else if (pair.value == "ENDBLK") {
                 collect();
                 noteHandle();
-                if (inside) {
+                if (const auto name = upper(block.name); inside && name.starts_with("*PAPER_SPACE")) {
+                    auto& sheet = sheets_[name];
+                    sheet.insert(sheet.end(), d_.blockEntities.begin() + block.firstEntity, d_.blockEntities.end());
+                    d_.blockEntities.resize(block.firstEntity);
+                } else if (inside) {
                     block.entityCount = static_cast<std::uint32_t>(d_.blockEntities.size()) - block.firstEntity;
                     blockIndex_[upper(block.name)] = static_cast<std::uint32_t>(d_.blocks.size());
                     d_.blocks.push_back(block);
@@ -380,10 +401,105 @@ private:
             paperSpace_ = false;
             const auto keep = entity(pair.value, cursor_.begin(), item);
             if (!keep) continue;
-            (paperSpace_ ? paper_ : d_.entities).push_back(item);
+            if (!paperSpace_) d_.entities.push_back(item);
+            else sheets_[has(410) ? "=" + std::string(text(410)) : "*PAPER_SPACE"].push_back(item);
         }
     }
     bool paperSpace_{false};
+
+    void objects()
+    {
+        Pair pair;
+        while (cursor_.next(pair)) {
+            if (pair.code != 0) continue;
+            if (pair.value == "ENDSEC" || pair.value == "EOF") return;
+            const auto layout = pair.value == "LAYOUT";
+            collect();
+            noteHandle();
+            if (!layout) continue;
+            Layout item;
+            item.width = real(44);
+            item.height = real(45);
+            // On its side.
+            if (whole(73) % 2 != 0) std::swap(item.width, item.height);
+            bool own = false; // past the plot settings, which have a name of their own
+            for (const auto& p : pairs_) {
+                if (p.code == 100) own = p.value == "AcDbLayout";
+                else if (own && p.code == 1) item.name = p.value;
+                else if (own && p.code == 71) item.order = integer(p.value);
+                else if (own && p.code == 330) item.record = handleOf(p.value);
+            }
+            layouts_.push_back(std::move(item));
+        }
+    }
+
+    // The model and every sheet with something on it, as pages, in the order of their tabs.
+    void linkPages()
+    {
+        for (auto& viewport : d_.viewports)
+            for (const auto handle : viewport.hiddenLayerHandles)
+                if (const auto it = layerHandles_.find(handle); it != layerHandles_.end()) viewport.hiddenLayers.push_back(it->second);
+        const auto modelCount = static_cast<std::uint32_t>(d_.entities.size());
+        const auto seen = [](const Entity& e) { return !e.invisible && e.primCount > 0; };
+        const auto modelSeen = std::any_of(d_.entities.begin(), d_.entities.end(), seen);
+        if (modelCount > 0) d_.pages.push_back({{}, true, 0, modelCount, 0, 0});
+        std::stable_sort(layouts_.begin(), layouts_.end(), [](const Layout& a, const Layout& b) { return a.order < b.order; });
+        const auto addSheet = [&](const std::string& key, std::string name, double width, double height) {
+            const auto it = sheets_.find(key);
+            if (it == sheets_.end()) return;
+            const auto entities = std::move(it->second);
+            sheets_.erase(it);
+            const auto shows = [&](const Entity& e) { return seen(e) || (e.viewport >= 0 && modelSeen); };
+            if (std::none_of(entities.begin(), entities.end(), shows)) return;
+            if (key == "*PAPER_SPACE" && sheetOpen_) d_.openPage = d_.pages.size();
+            d_.pages.push_back({std::move(name), false, static_cast<std::uint32_t>(d_.entities.size()), static_cast<std::uint32_t>(entities.size()), width, height});
+            d_.entities.insert(d_.entities.end(), entities.begin(), entities.end());
+        };
+        for (const auto& layout : layouts_) {
+            addSheet("=" + layout.name, layout.name, layout.width, layout.height);
+            if (const auto it = recordNames_.find(layout.record); it != recordNames_.end()) addSheet(it->second, layout.name, layout.width, layout.height);
+        }
+        // An old file has one sheet and no name for it; a damaged one may have lost the names.
+        while (!sheets_.empty()) {
+            const auto key = sheets_.begin()->first;
+            const auto before = sheets_.size();
+            addSheet(key, key.starts_with('=') ? key.substr(1) : std::string("Layout"), 0, 0);
+            if (sheets_.size() == before) break;
+        }
+        // Nothing to see in the model: a sheet, when there is one.
+        if (d_.openPage == 0 && !modelSeen && modelCount > 0 && d_.pages.size() > 1) d_.openPage = 1;
+        if (d_.pages.empty()) d_.pages.push_back({{}, true, 0, 0, 0, 0});
+    }
+
+    bool viewport(Entity& item)
+    {
+        item.type = "VIEWPORT";
+        item.invisible = true;
+        // Number 1 is the sheet itself; off, or with no size, there is nothing in it.
+        const auto width = real(40);
+        const auto height = real(41);
+        const auto viewHeight = real(45);
+        if (whole(69) == 1 || whole(68, 1) == 0 || (whole(90) & 0x20000) != 0 || width <= 0 || height <= 0 || viewHeight <= 0) return false;
+        const auto sideways = std::hypot(real(16), real(26));
+        if (sideways > 1e-6 * std::abs(real(36, 1)) || real(36, 1) < 0) {
+            ++d_.notShown["3D view on a sheet"];
+            return false;
+        }
+        Viewport view;
+        const auto centre = vec(10);
+        view.window.add(centre - Vec{width / 2, height / 2});
+        view.window.add(centre + Vec{width / 2, height / 2});
+        view.scale = height / viewHeight;
+        const auto twist = real(51) * kDegree;
+        view.place.u = Vec{std::cos(twist), std::sin(twist)} * view.scale;
+        view.place.v = Vec{-std::sin(twist), std::cos(twist)} * view.scale;
+        view.place.origin = centre - vec(12) * view.scale - view.place.vector(vec(17));
+        for (const auto& pair : pairs_)
+            if (pair.code == 331 || pair.code == 341) view.hiddenLayerHandles.push_back(handleOf(pair.value));
+        item.viewport = static_cast<std::int32_t>(d_.viewports.size());
+        d_.viewports.push_back(std::move(view));
+        return false;
+    }
 
     // --- names ----------------------------------------------------------------------------
 
@@ -628,8 +744,9 @@ private:
             addInsert(text(2), {vec(10), {1, 0}, {0, 1}});
             return true;
         }
-        if (type == "ATTDEF" || type == "VIEWPORT" || type == "SEQEND" || type == "VERTEX") {
-            // A template, a window on a sheet, or a stray end: nothing to look at.
+        if (type == "VIEWPORT") return viewport(item);
+        if (type == "ATTDEF" || type == "SEQEND" || type == "VERTEX") {
+            // A template, or a stray end: nothing to look at.
             item.invisible = true;
             return false;
         }

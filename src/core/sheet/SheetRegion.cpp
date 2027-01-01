@@ -306,8 +306,23 @@ Region regionAt(const Scene& scene, const Shown& shown, Vec at)
     const auto tolerance = size * 2e-6;
     std::vector<Prim> prims;
     std::vector<Box> boxes;
+    // On a sheet, within the view it is in, and as big as the real thing.
+    std::int32_t view = -1;
+    double scale = 1;
     for (const auto& item : scene.items) {
-        if (!shown.has(item) || item.annotation) continue;
+        if (item.view < 0 || item.view == view) continue;
+        const auto& through = scene.document->viewports[static_cast<std::size_t>(item.view)];
+        if (!through.window.contains(at)) continue;
+        view = item.view;
+        scale = through.scale;
+    }
+    const auto real = [scale](Region found) {
+        found.area /= scale * scale;
+        found.perimeter /= scale;
+        return found;
+    };
+    for (const auto& item : scene.items) {
+        if (!shown.has(item) || item.annotation || item.view != view) continue;
         // Centre lines and hidden lines are not where a shape ends.
         if (!scene.document->linetypes[static_cast<std::size_t>(std::max(0, item.linetype))].dashes.empty()) continue;
         for (auto p = item.first; p < item.first + item.count; ++p) {
@@ -357,7 +372,7 @@ Region regionAt(const Scene& scene, const Shown& shown, Vec at)
     // Open: join loose ends that nearly meet and look again, to say where the gaps are. Also
     // when a shape around it was found, if a smaller one only just fails to close.
     const auto ends = map.looseEnds();
-    if (ends.size() < 2 || ends.size() > 4000) return region;
+    if (ends.size() < 2 || ends.size() > 4000) return real(region);
     const auto reach = size * 0.05;
     std::vector<char> joined(ends.size(), 0);
     struct Join {
@@ -380,8 +395,8 @@ Region regionAt(const Scene& scene, const Shown& shown, Vec at)
         map.add(bridge, true);
     }
     auto bridged = readRegion(map, at, smallest);
-    if (!bridged.gaps.empty() && (!region.closed || bridged.area < region.area)) return bridged;
-    return region;
+    if (!bridged.gaps.empty() && (!region.closed || bridged.area < region.area)) return real(bridged);
+    return real(region);
 }
 
 } // namespace loupe::sheet

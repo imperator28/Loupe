@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -51,6 +52,8 @@ struct Box final {
     [[nodiscard]] double height() const { return valid() ? maxY - minY : 0; }
     [[nodiscard]] bool intersects(const Box& o) const { return minX <= o.maxX && maxX >= o.minX && minY <= o.maxY && maxY >= o.minY; }
     [[nodiscard]] bool contains(const Box& o) const { return minX <= o.minX && maxX >= o.maxX && minY <= o.minY && maxY >= o.maxY; }
+    [[nodiscard]] bool contains(Vec p) const { return minX <= p.x && maxX >= p.x && minY <= p.y && maxY >= p.y; }
+    [[nodiscard]] Box within(const Box& o) const { return {std::max(minX, o.minX), std::max(minY, o.minY), std::min(maxX, o.maxX), std::min(maxY, o.maxY)}; }
     [[nodiscard]] Box grown(double by) const { return {minX - by, minY - by, maxX + by, maxY + by}; }
 };
 
@@ -132,6 +135,7 @@ struct Entity final {
     double width{};                    // a polyline drawn with a real width
     std::uint64_t handle{};
     std::int32_t dimension{-1};
+    std::int32_t viewport{-1};
     bool closed{false};
     bool invisible{false};
     // Where the whole entity is in the file (with a polyline's vertices or a block's
@@ -178,6 +182,25 @@ struct Block final {
     std::uint32_t entityCount{};
 };
 
+// A window on a sheet through which the model is seen, at a scale.
+struct Viewport final {
+    Box window;  // on the sheet
+    Affine place; // from the model to the sheet
+    double scale{1};
+    std::vector<std::uint32_t> hiddenLayers;
+    std::vector<std::uint64_t> hiddenLayerHandles; // as read, until the layers are known
+};
+
+// What the file shows at once: the model, or one sheet of it. Its entities stand together.
+struct Page final {
+    std::string name; // empty for the model
+    bool model{false};
+    std::uint32_t firstEntity{};
+    std::uint32_t entityCount{};
+    double paperWidth{}; // millimetres; 0 when the file does not say
+    double paperHeight{};
+};
+
 // Byte offsets in the file that an export edits around.
 struct FileMarks final {
     std::uint64_t layerTableEnd{};  // before the LAYER table's ENDTAB
@@ -208,7 +231,10 @@ struct Document final {
     std::vector<Block> blocks;
     std::vector<DimensionInfo> dimensions;
 
-    std::vector<Entity> entities;      // model space (or the paper, when that is all there is)
+    std::vector<Entity> entities;      // every page's, page by page
+    std::vector<Viewport> viewports;
+    std::vector<Page> pages;           // those with something on them, the model first
+    std::size_t openPage{};            // the one the file was left at
     std::vector<Entity> blockEntities;
     std::vector<Prim> prims;
     std::vector<Spline> splines;
@@ -216,7 +242,6 @@ struct Document final {
     std::vector<Fill> fills;
     std::vector<Insert> inserts;
 
-    int paperEntities{}; // on sheets, not shown
     bool truncated{false}; // the file ends in the middle
     std::map<std::string, int> notShown; // entity type -> how many
     std::uint64_t highestHandle{};

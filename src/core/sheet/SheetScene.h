@@ -23,12 +23,14 @@ struct Item final {
     std::int32_t lineweight{};
     double width{};
     bool closed{false};
+    std::int32_t view{-1};  // the viewport it is seen through, in Document::viewports
     bool annotation{false}; // a dimension, leader or text: never the edge of a shape
     Box box;
 };
 
 struct Scene final {
     std::shared_ptr<const Document> document;
+    std::size_t page{};
     std::vector<Item> items;
     std::vector<Prim> prims;
     std::vector<Spline> splines;
@@ -39,6 +41,8 @@ struct Scene final {
     std::vector<Box> entityBoxes; // by entity
 };
 
+[[nodiscard]] Scene buildScene(std::shared_ptr<const Document> document, std::size_t page);
+// The page the file was left at.
 [[nodiscard]] Scene buildScene(std::shared_ptr<const Document> document);
 [[nodiscard]] Box primBox(const Scene& scene, const Prim& prim);
 // A curve's points close enough together that no gap to it exceeds `tolerance`.
@@ -127,11 +131,12 @@ struct Target final {
     Vec b;
     Vec centre;
     double radius{};
+    double scale{1}; // of the viewport it is seen through: a length on the sheet is this much of the real one
     std::uint32_t item{};
     std::uint32_t prim{};
 };
 [[nodiscard]] Target targetOf(const Scene& scene, const Hit& hit);
-[[nodiscard]] Target targetOf(Vec point);
+[[nodiscard]] Target targetOf(Vec point, double scale = 1);
 
 enum class Quantity : std::uint8_t { Length, Angle, Area };
 struct Value final {
@@ -141,6 +146,7 @@ struct Value final {
 };
 struct Measurement final {
     bool valid{false};
+    bool onSheet{false}; // between views at different scales: as it is on the sheet
     Value main;
     std::vector<Value> details;
     // What to draw: between two points, an angle at a corner, or a label at a place.
