@@ -102,8 +102,11 @@ ColumnLayout {
                 required property var modelData
                 objectName: "drawingContentMode-" + modelData.value
                 theme: root.theme
+                // Each as wide as its word needs, sharing what is left: even thirds cut
+                // "Silhouette" short in a narrow panel.
                 Layout.fillWidth: true
-                Layout.preferredWidth: 1
+                leftPadding: 6
+                rightPadding: 6
                 text: modelData.label
                 enabled: !root.draft || !root.draft.exporting
                 primary: root.draft && root.draft.candidateContentMode === modelData.value

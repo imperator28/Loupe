@@ -102,6 +102,9 @@ private slots:
     void sidePanelsDragWithinTheirLimitsAndRemember();
     void exportPickerCheckboxUpdatesDraft();
     void inspectionTaskPanelsLoad();
+    void nothingInAPanelIsCutOffAtItsEdge_data();
+    void nothingInAPanelIsCutOffAtItsEdge();
+    void dialogsShowAllOfTheirContent();
     void captureProgressStaysInCapturePanel();
     void measurementFaceHighlightLoadsTopology();
     void sectionViewActivatesWithRenderedMesh();
@@ -2028,6 +2031,182 @@ void QmlSmokeTest::inspectionTaskPanelsLoad()
         std::unique_ptr<QObject> object(component.create());
         QVERIFY2(object != nullptr, qPrintable(component.errorString()));
     }
+}
+
+// Everything in `item` that runs past the edge it is laid out in, or whose words do not fit.
+// Where it is shown or hidden is left out: a panel's rows show in many combinations, and a
+// row too wide in one of them pushes the whole panel wide, so all are laid out at once. A
+// panel's title decides for itself: its count gives way when there is no room.
+void showEveryRow(QQuickItem* item)
+{
+    for (auto* child : item->childItems()) {
+        if (item->inherits("QQuickLayout") && !QByteArray(item->metaObject()->className()).startsWith("PanelTitle")
+            && !child->isVisible() && child->implicitWidth() > 0)
+            child->setVisible(true);
+        showEveryRow(child);
+    }
+}
+
+void findCutOff(QQuickItem* item, QQuickItem* panel, QStringList& found)
+{
+    for (auto* child : item->childItems()) {
+        if (!child->isVisible() || child->width() <= 0) continue;
+        const auto describe = [&](const char* what, const double by) {
+            auto words = child->property("text").toString();
+            if (words.isEmpty() && !child->childItems().isEmpty()) {
+                QStringList inside;
+                for (auto* nested : child->childItems()) inside << nested->property("text").toString();
+                words = inside.join(QLatin1Char('|'));
+            }
+            found << QStringLiteral("%1 %2 \"%3\" %4 by %5").arg(QString::fromLatin1(child->metaObject()->className()).section(QLatin1Char('_'), 0, 0),
+                                                                 child->objectName(), words.left(70), QString::fromLatin1(what)).arg(by, 0, 'f', 1);
+        };
+        if (item->inherits("QQuickLayout")) {
+            if (const auto over = child->x() + child->width() - item->width(); over > 0.5) describe("is wider than its row", over);
+        }
+        if (child->inherits("QQuickText")) {
+            const auto edge = child->mapToItem(panel, QPointF(0, 0)).x();
+            const auto over = edge + std::max(child->width(), 0.0) - panel->width();
+            if (over > 0.5) describe("runs past the panel", over);
+            const auto needed = child->property("contentWidth").toDouble() + child->property("leftPadding").toDouble() - child->width();
+            if (child->property("truncated").toBool()) describe("is shortened", 0);
+            else if (needed > 0.5) describe("is wider than its place", needed);
+        }
+        if (!child->clip() || child->inherits("QQuickFlickable")) findCutOff(child, panel, found);
+    }
+}
+
+// Opens each dialog `owner` has in turn, adding what is cut off in it; how many there were.
+int openEveryDialog(QObject* owner, QQuickWindow* window, QStringList& found)
+{
+    int opened = 0;
+    for (auto* popup : owner->findChildren<QObject*>()) {
+        if (!popup->inherits("QQuickPopup") || popup->inherits("QQuickToolTip") || popup->inherits("QQuickMenu")) continue;
+        auto* content = popup->property("contentItem").value<QQuickItem*>();
+        if (!content || content->inherits("QQuickListView")) continue;
+        if (!QMetaObject::invokeMethod(popup, "open")) continue;
+        QTest::qWait(40);
+        if (content->width() > 0) {
+            ++opened;
+            QStringList here;
+            findCutOff(content, content, here);
+            if (qEnvironmentVariableIsSet("LOUPE_PANEL_SHOTS"))
+                window->grabWindow().save(QStringLiteral("%1/dialog%2.png").arg(qEnvironmentVariable("LOUPE_PANEL_SHOTS")).arg(opened));
+            const auto tall = popup->property("height").toDouble();
+            if (tall > window->height()) here << QStringLiteral("is %1 tall in a window of %2").arg(tall).arg(window->height());
+            if (!here.isEmpty())
+                found << QString::fromLatin1(popup->metaObject()->className()) + QLatin1Char(' ') + popup->objectName() + QStringLiteral(": ") + here.join(QStringLiteral("\n  "));
+        }
+        QMetaObject::invokeMethod(popup, "close");
+        QTest::qWait(10);
+    }
+    return opened;
+}
+
+void QmlSmokeTest::nothingInAPanelIsCutOffAtItsEdge_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<double>("width"); // 0: its own; the narrowest its divider goes otherwise
+    for (const auto* file : {"MeasurementPanel", "SectionPanel", "CapturePanel", "ViewsPanel", "DatumPanel", "ExplodePanel"})
+        QTest::newRow(file) << QStringLiteral("inspect/%1.qml").arg(QString::fromLatin1(file)) << 0.0;
+    QTest::newRow("ContextPanel") << QStringLiteral("inspect/ContextPanel.qml") << 260.0;
+    QTest::newRow("ExportSettings") << QStringLiteral("export/ExportSettings.qml") << 260.0;
+    QTest::newRow("ExportBucket") << QStringLiteral("export/ExportBucket.qml") << 260.0;
+    QTest::newRow("DrawingSetupPanel") << QStringLiteral("drawing/DrawingSetupPanel.qml") << 260.0;
+    QTest::newRow("DrawingOutputPanel") << QStringLiteral("drawing/DrawingOutputPanel.qml") << 260.0;
+    QTest::newRow("DrawingQueue") << QStringLiteral("drawing/DrawingQueue.qml") << 260.0;
+    QTest::newRow("ExportComponentPicker") << QStringLiteral("export/ExportComponentPicker.qml") << 180.0;
+    QTest::newRow("DrawingComponentPicker") << QStringLiteral("drawing/DrawingComponentPicker.qml") << 180.0;
+}
+
+void QmlSmokeTest::nothingInAPanelIsCutOffAtItsEdge()
+{
+    QFETCH(QString, file);
+    QFETCH(double, width);
+    // Each platform's own font is a different width, and only one is here: letters are set
+    // wider apart, past the widest of them, so that a fit here is a fit on every one.
+    const auto usual = QGuiApplication::font();
+    const auto restore = qScopeGuard([&] { QGuiApplication::setFont(usual); });
+    auto wide = usual;
+    wide.setLetterSpacing(QFont::PercentageSpacing, 108);
+    QGuiApplication::setFont(wide);
+
+    loupe::app::ApplicationController controller;
+    controller.explodeController().setHierarchy({{QStringLiteral("root"), QString{}}, {QStringLiteral("left"), QStringLiteral("root")},
+                                                 {QStringLiteral("right"), QStringLiteral("root")}});
+    controller.explodeController().includePartBounds(QStringLiteral("left"), {-11, -1, -1}, {-9, 1, 1});
+    controller.explodeController().includePartBounds(QStringLiteral("right"), {9, -1, -1}, {11, 1, 1});
+    controller.selectNode(QStringLiteral("left"), false);
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QLatin1Char('/') + file));
+    QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+    std::unique_ptr<QObject> object(component.beginCreate(engine.rootContext()));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* panel = qobject_cast<QQuickItem*>(object.get());
+    QVERIFY(panel != nullptr);
+    const auto give = [&](const char* name, QObject* value) {
+        if (panel->metaObject()->indexOfProperty(name) >= 0) panel->setProperty(name, QVariant::fromValue(value));
+    };
+    give("theme", theme.get());
+    give("controller", &controller);
+    give("documentController", &controller);
+    give("viewResolver", &controller);
+    give("draft", file.startsWith(QStringLiteral("drawing")) ? controller.drawingWorkspaceController() : controller.exportWorkspaceController());
+    give("taskController", file.contains(QStringLiteral("Measurement")) ? controller.measurementController()
+                         : file.contains(QStringLiteral("Section"))     ? controller.sectionController()
+                         : file.contains(QStringLiteral("Capture"))     ? controller.captureController()
+                                                                        : controller.explodeControllerObject());
+    component.completeCreate();
+    QQuickWindow window;
+    window.resize(700, 1400);
+    panel->setParentItem(window.contentItem());
+    panel->setWidth(width > 0 ? width : panel->implicitWidth());
+    if (panel->height() <= 0) panel->setHeight(900);
+    window.show();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    showEveryRow(panel);
+    QTest::qWait(60);
+    showEveryRow(panel);
+    QTest::qWait(60);
+    QStringList found;
+    findCutOff(panel, panel, found);
+    if (qEnvironmentVariableIsSet("LOUPE_PANEL_SHOTS"))
+        window.grabWindow().save(qEnvironmentVariable("LOUPE_PANEL_SHOTS") + QLatin1Char('/') + QString::fromLatin1(QTest::currentDataTag()) + QStringLiteral(".png"));
+    QVERIFY2(found.isEmpty(), qPrintable(found.join(QLatin1Char('\n'))));
+
+    // The properties, in a window too short for all of them, scroll to the last.
+    if (auto* scroller = panel->findChild<QQuickItem*>(QStringLiteral("propertiesScroller"))) {
+        panel->setHeight(400);
+        QTRY_VERIFY(scroller->height() < 400);
+        QVERIFY(scroller->property("interactive").toBool());
+        QVERIFY(scroller->property("contentHeight").toDouble() > 700);
+        window.resize(960, 640);
+        QVERIFY(openEveryDialog(panel, &window, found) >= 4);
+        QVERIFY2(found.isEmpty(), qPrintable(found.join(QLatin1Char('\n'))));
+    }
+}
+
+void QmlSmokeTest::dialogsShowAllOfTheirContent()
+{
+    const auto usual = QGuiApplication::font();
+    const auto restore = qScopeGuard([&] { QGuiApplication::setFont(usual); });
+    auto wide = usual;
+    wide.setLetterSpacing(QFont::PercentageSpacing, 108);
+    QGuiApplication::setFont(wide);
+    QQmlEngine engine;
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_MAIN_QML_PATH)));
+    std::unique_ptr<QObject> object(component.create());
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* window = qobject_cast<QQuickWindow*>(object.get());
+    QVERIFY(window != nullptr);
+    window->resize(960, 640);
+    QTRY_VERIFY_WITH_TIMEOUT(window->isExposed(), 3000);
+    QStringList found;
+    const auto opened = openEveryDialog(object.get(), window, found);
+    QVERIFY(opened >= 5);
+    QVERIFY2(found.isEmpty(), qPrintable(found.join(QLatin1Char('\n'))));
 }
 
 void QmlSmokeTest::drawingWorkspaceQueuesOnePartAtSeveralViews()

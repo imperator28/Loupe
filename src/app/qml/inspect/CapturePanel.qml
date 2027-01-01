@@ -91,12 +91,14 @@ Rectangle {
         }
         ThemedSwitch {
             theme: root.theme
+            Layout.fillWidth: true
             text: qsTr("Include active measurement")
             checked: !root.taskController || root.taskController.includeMeasurements
             onToggled: root.taskController.includeMeasurements = checked
         }
         ThemedSwitch {
             theme: root.theme
+            Layout.fillWidth: true
             text: qsTr("Include section caps")
             checked: !root.taskController || root.taskController.includeSectionCaps
             onToggled: root.taskController.includeSectionCaps = checked

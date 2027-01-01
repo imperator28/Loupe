@@ -19,6 +19,7 @@ RowLayout {
     spacing: theme ? theme.spacing1 : 4
 
     Label {
+        id: titleLabel
         objectName: "panelTitleText"
         Layout.fillWidth: true
         Layout.alignment: Qt.AlignVCenter
@@ -30,7 +31,9 @@ RowLayout {
     }
     Label {
         Layout.alignment: Qt.AlignVCenter
+        // The title comes first: with no room for both, the detail goes.
         visible: root.detail.length > 0
+                 && titleLabel.implicitWidth + implicitWidth + trailingRow.implicitWidth + 2 * root.spacing <= root.width
         text: root.detail
         color: root.theme ? root.theme.muted : "transparent"
         font.features: { "tnum": 1 }

@@ -215,6 +215,7 @@ Rectangle {
         }
         ThemedSwitch {
             theme: root.theme
+            Layout.fillWidth: true
             text: qsTr("Cap cut faces")
             checked: root.taskController && root.taskController.capEnabled
             onToggled: if (root.taskController) root.taskController.capEnabled = checked
@@ -222,6 +223,7 @@ Rectangle {
         ThemedSwitch {
             id: sliceOnlySwitch
             theme: root.theme
+            Layout.fillWidth: true
             text: qsTr("2D slice only")
             checked: root.sliceOnlyValue
             onToggled: if (root.taskController) {

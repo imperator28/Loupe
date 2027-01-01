@@ -608,6 +608,7 @@ Rectangle {
             ThemedSwitch {
                 theme: root.theme
                 objectName: "explodeAlignToFaceSwitch"
+                Layout.fillWidth: true
                 text: qsTr("Line the handle up with the picked face or hole")
                 enabled: root.viewport !== null && root.viewport.handlePivot !== null
                 checked: root.viewport !== null && root.viewport.handleAlignToFace
