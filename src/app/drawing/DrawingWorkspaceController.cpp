@@ -171,6 +171,53 @@ void DrawingWorkspaceController::reset()
     emit exportStateChanged();
 }
 
+QVariantMap DrawingWorkspaceController::state() const
+{
+    QVariantList drawings;
+    for (const auto& drawing : queue_) {
+        const auto& view = drawing.view;
+        drawings.append(QVariantMap{{QStringLiteral("node"), drawing.nodeId}, {QStringLiteral("kind"), view.viewKind},
+                                    {QStringLiteral("label"), view.viewLabel},
+                                    {QStringLiteral("view"), QVariantList{view.x, view.y, view.z, view.upX, view.upY, view.upZ}},
+                                    {QStringLiteral("content"), drawing.contentMode},
+                                    {QStringLiteral("numerator"), drawing.scaleNumerator},
+                                    {QStringLiteral("denominator"), drawing.scaleDenominator},
+                                    {QStringLiteral("filename"), drawing.filenameOverride}});
+    }
+    return {{QStringLiteral("drawings"), drawings},
+            {QStringLiteral("destination"), destinationIsDefault_ ? QString{} : destination_},
+            {QStringLiteral("format"), format_}, {QStringLiteral("fiducial"), includeScaleFiducial_}};
+}
+
+void DrawingWorkspaceController::restoreState(const QVariantMap& state)
+{
+    if (state.isEmpty() || locked()) return;
+    if (const auto folder = state.value(QStringLiteral("destination")).toString(); !folder.isEmpty()) setDestination(folder);
+    setFormat(state.value(QStringLiteral("format")).toString());
+    setIncludeScaleFiducial(state.value(QStringLiteral("fiducial")).toBool());
+    queue_.clear();
+    selectedDrawingId_.clear();
+    for (const auto& value : state.value(QStringLiteral("drawings")).toList()) {
+        const auto saved = value.toMap();
+        const auto view = saved.value(QStringLiteral("view")).toList();
+        QueuedDrawing drawing;
+        drawing.nodeId = saved.value(QStringLiteral("node")).toString();
+        if (view.size() != 6 || !picker_.contains(drawing.nodeId)) continue;
+        drawing.drawingId = QStringLiteral("d%1").arg(nextDrawingSerial_++);
+        drawing.view = {saved.value(QStringLiteral("kind")).toString(), saved.value(QStringLiteral("label")).toString(),
+                        view.at(0).toDouble(), view.at(1).toDouble(), view.at(2).toDouble(),
+                        view.at(3).toDouble(), view.at(4).toDouble(), view.at(5).toDouble()};
+        drawing.contentMode = saved.value(QStringLiteral("content")).toString();
+        drawing.scaleNumerator = std::max(1, saved.value(QStringLiteral("numerator")).toInt());
+        drawing.scaleDenominator = std::max(1, saved.value(QStringLiteral("denominator")).toInt());
+        drawing.filenameOverride = saved.value(QStringLiteral("filename")).toString();
+        queue_.append(std::move(drawing));
+    }
+    refreshPlan();
+    emit queueChanged();
+    emit componentsChanged();
+}
+
 void DrawingWorkspaceController::setDocumentReady(const bool ready)
 {
     if (documentReady_ == ready) return;

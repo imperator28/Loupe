@@ -100,6 +100,7 @@ private slots:
     void tabsDragToReorderAndOffTheStripIntoANewWindow();
     void mainLoads();
     void sidePanelsDragWithinTheirLimitsAndRemember();
+    void windowsAndTabsComeBackAfterARestart();
     void the3dViewFillsItsPanelToTheRoundedEdge();
     void exportPickerCheckboxUpdatesDraft();
     void inspectionTaskPanelsLoad();
@@ -141,8 +142,9 @@ void QmlSmokeTest::initTestCase()
     qmlRegisterType<loupe::app::ApplicationController>("Loupe.App", 1, 0, "ApplicationController");
     qmlRegisterType<loupe::app::DocumentTabs>("Loupe.App", 1, 0, "DocumentTabs");
     qmlRegisterType<loupe::app::platform::FileAssociation>("Loupe.App", 1, 0, "FileAssociation");
-    static loupe::app::platform::WindowManager windowManager;
-    qmlRegisterSingletonInstance("Loupe.App", 1, 0, "Windows", &windowManager);
+    // One per engine: an instance registered for all of them works only in the first.
+    qmlRegisterSingletonType<loupe::app::platform::WindowManager>("Loupe.App", 1, 0, "Windows",
+        [](QQmlEngine*, QJSEngine*) -> QObject* { return new loupe::app::platform::WindowManager; });
     qmlRegisterType<loupe::app::models::ThemePreference>("Loupe.App", 1, 0, "ThemePreference");
     qmlRegisterType<loupe::app::platform::WindowChrome>("Loupe.App", 1, 0, "WindowChrome");
     qmlRegisterType<loupe::app::render::MeshGeometry>("Loupe.App", 1, 0, "MeshGeometry");
@@ -497,6 +499,74 @@ void QmlSmokeTest::tabsDragToReorderAndOffTheStripIntoANewWindow()
     QVERIFY(openedTabs->documentAt(0) == last || openedTabs->documentAt(1) == last || openedTabs->documentAt(2) == last);
     QTRY_VERIFY_WITH_TIMEOUT(!window->isVisible(), 3000);
     opened->close();
+}
+
+void QmlSmokeTest::windowsAndTabsComeBackAfterARestart()
+{
+    QTemporaryDir files;
+    const auto session = QDir(files.path()).filePath(QStringLiteral("session"));
+    const auto file = [&files](const QString& name) {
+        return QVariantMap{{QStringLiteral("path"), QDir(files.path()).filePath(name)}, {QStringLiteral("upAxis"), QStringLiteral("Y")},
+                           {QStringLiteral("workspace"), 1}};
+    };
+    const auto tabsOf = [](QObject* window) { return qobject_cast<loupe::app::DocumentTabs*>(window->property("documents").value<QObject*>()); };
+    const auto names = [&](QObject* window) {
+        QStringList result;
+        for (int index = 0; index < tabsOf(window)->count(); ++index) result << tabsOf(window)->documentAt(index)->documentName();
+        return result.join(QStringLiteral(", "));
+    };
+    QQmlEngine engine;
+    auto* windows = engine.singletonInstance<loupe::app::platform::WindowManager*>("Loupe.App", "Windows");
+    QVERIFY(windows != nullptr);
+    windows->setSessionPath(session);
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_MAIN_QML_PATH)));
+    {
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+        // Nothing open: nothing kept, and nothing to come back to.
+        QVERIFY(!windows->saveSession());
+        QVERIFY(!QFile::exists(session));
+        windows->restoreSession(object.get());
+        QCOMPARE(tabsOf(object.get())->count(), 1);
+
+        auto* tabs = tabsOf(object.get());
+        tabs->documentAt(0)->setSession(file(QStringLiteral("a.step")));
+        tabs->add()->setSession(file(QStringLiteral("b.step")));
+        tabs->add()->setSession(file(QStringLiteral("c.step")));
+        tabs->add(); // empty: left out
+        tabs->setActiveIndex(1);
+        auto* second = qobject_cast<QQuickWindow*>(windows->openWindowWith(new loupe::app::ApplicationController, object.get(), 300, 200));
+        QVERIFY(second != nullptr);
+        second->resize(1000, 640);
+        tabsOf(second)->documentAt(0)->setSession(file(QStringLiteral("d.step")));
+        QTRY_COMPARE_WITH_TIMEOUT(second->size(), QSize(1000, 640), 3000);
+        QVERIFY(windows->saveSession());
+        second->close();
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    std::unique_ptr<QObject> object(component.create());
+    windows->restoreSession(object.get());
+    // Read once: a file that stops Loupe from starting would do it only once.
+    QVERIFY(!QFile::exists(session));
+    QObject* second = nullptr;
+    for (auto* window : QGuiApplication::topLevelWindows())
+        if (window != object.get() && window->isVisible() && window->property("documents").isValid()) second = window;
+    QVERIFY(second != nullptr);
+    // Whichever of the two was behind comes first.
+    auto* three = tabsOf(object.get())->count() == 3 ? object.get() : second;
+    auto* one = three == second ? object.get() : second;
+    QCOMPARE(names(three), QStringLiteral("a.step, b.step, c.step"));
+    QCOMPARE(tabsOf(three)->activeIndex(), 1);
+    QCOMPARE(names(one), QStringLiteral("d.step"));
+    QTRY_COMPARE_WITH_TIMEOUT(qobject_cast<QWindow*>(one)->size(), QSize(1000, 640), 3000);
+    // These files are gone: every tab says so, and none holds up the next.
+    for (int index = 0; index < 3; ++index) {
+        const auto* document = tabsOf(three)->documentAt(index);
+        QTRY_VERIFY_WITH_TIMEOUT(!document->sessionWaiting() && !document->errorMessage().isEmpty(), 3000);
+        QCOMPARE(document->upAxis(), QStringLiteral("Y"));
+    }
+    qobject_cast<QQuickWindow*>(second)->close();
 }
 
 void QmlSmokeTest::the3dViewFillsItsPanelToTheRoundedEdge()

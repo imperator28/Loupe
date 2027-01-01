@@ -413,6 +413,18 @@ void MeasurementController::setPinOffset(const QString& id, const double x, cons
     }
 }
 
+void MeasurementController::restorePinned(const QVariantList& pins)
+{
+    if (pins.isEmpty() && pinned_.isEmpty()) return;
+    pinned_ = pins;
+    // Names go on from the last one's.
+    for (const auto& pin : pins) {
+        const auto number = pin.toMap().value(QStringLiteral("id")).toString().section(QLatin1Char('-'), -1).toInt();
+        pinCounter_ = std::max<decltype(pinCounter_)>(pinCounter_, number);
+    }
+    emit pinnedChanged();
+}
+
 void MeasurementController::clearPinned()
 {
     if (pinned_.isEmpty()) return;

@@ -1634,7 +1634,10 @@ Item {
         // show it at the default camera, zoomed in, before jumping out to the whole of it.
         // The plain fit is a few property writes; the filtered and exploded ones look at
         // every part, so a burst of arrivals shares one.
-        if (displayOnlyNodeId.length === 0 && !explodedLayout) fitCamera()
+        // A file left open across a restart comes back to its own camera instead.
+        if (!presentationOnly && controller && navigation.validCameraState(controller.restoredCamera))
+            navigation.restoreCameraState(controller.restoredCamera, 0)
+        else if (displayOnlyNodeId.length === 0 && !explodedLayout) fitCamera()
         else Qt.callLater(root.fitCamera)
     }
 
@@ -4177,6 +4180,12 @@ Item {
             root.appendEdgeInstance(nodeId, sourceKey, position, rotation)
         }
         function onFitRequested() { root.fitSelection() }
+        function onSessionStateRequested() {
+            if (!root.presentationOnly) root.controller.setSessionCamera(navigation.cameraState())
+        }
+        function onSessionRestored(camera) {
+            if (!root.presentationOnly) navigation.restoreCameraState(camera, 0)
+        }
         function onViewNormalToFaceRequested() {
             if (root.visible && root.contextActionsEnabled && root.componentContextActionsEnabled) root.viewNormalToFace()
         }

@@ -107,6 +107,7 @@ target_link_libraries(loupe-stage-grid PRIVATE TKDESTEP TKXCAF TKBRep)
 add_executable(loupe-application-controller-tests
     app/test_application_controller.cpp
     fixtures/FixtureFactory.cpp
+    "${PROJECT_SOURCE_DIR}/src/app/platform/SessionStore.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/ApplicationController.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.h"
@@ -229,6 +230,7 @@ add_executable(loupe-qml-smoke-tests
     qml/qml_smoke.cpp
     "${PROJECT_SOURCE_DIR}/src/app/platform/FileAssociation.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/platform/FileAssociation.h"
+    "${PROJECT_SOURCE_DIR}/src/app/platform/SessionStore.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/platform/WindowManager.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/platform/UpdateController.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/platform/UpdateController.h"

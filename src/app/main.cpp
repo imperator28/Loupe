@@ -141,6 +141,8 @@ int main(int argc, char* argv[])
     }
     fileOpenRouter.setWindow(engine.rootObjects().constFirst());
     fileOpenRouter.setWindowProvider([&windowManager] { return windowManager.preferredWindow(); });
+    // What was open when Loupe restarted to update, then any file it is opened with.
+    if (!selfCheck) windowManager.restoreSession(engine.rootObjects().constFirst());
     fileOpenRouter.open(launchFiles);
     loupe::app::platform::startupMark("launch files handed over");
     // Opening is synchronous, so a pre-launched import still unclaimed was refused.

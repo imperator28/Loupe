@@ -21,7 +21,11 @@
 
 #include "app/ApplicationController.h"
 #include "app/DocumentTabs.h"
+#include "app/drawing/DrawingWorkspaceController.h"
+#include "app/export/ExportWorkspaceController.h"
 #include "app/models/AssemblyTreeModel.h"
+#include "app/platform/SessionStore.h"
+#include "app/tools/SectionController.h"
 #include "core/domain/AssemblyTypes.h"
 #include "fixtures/FixtureFactory.h"
 
@@ -38,6 +42,7 @@ class ApplicationControllerTest final : public QObject
 private slots:
     void inspectIsDefaultWorkspace();
     void tabsOpenAFileIntoAnEmptyTabOrANewOne();
+    void comesBackAsItWasLeftAfterARestart();
     void exportsTheAssemblyWithoutItsHiddenParts();
     void treeRowsReportHiddenAndPartlyHidden();
     void closingTabsAlwaysLeavesOneAndKeepsANeighbourActive();
@@ -575,6 +580,109 @@ void ApplicationControllerTest::displayStatesSaveAndRestoreWhatIsHiddenOrTranspa
     QCOMPARE(controller.cameraView(camera).value(QStringLiteral("distance")).toDouble(), 42.0);
     QCOMPARE(views.cameraViews().size(), 1);
     views.remove(camera);
+}
+
+void ApplicationControllerTest::comesBackAsItWasLeftAfterARestart()
+{
+    const auto fixture = loupe::tests::writeTwoDefinitionAssembly(QStringLiteral("controller-restart.step").toStdString());
+    const auto path = QFileInfo(QString::fromStdString(fixture.string())).absoluteFilePath();
+    const auto opened = [](loupe::app::ApplicationController& controller) {
+        return !controller.importInProgress() && controller.documentState() == loupe::app::DocumentState::TreeReady;
+    };
+    QTemporaryDir cache;
+    QVariantMap left;
+    QStringList parts;
+    {
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+        QVERIFY(controller.sessionState().isEmpty());
+        // Stands in for the viewport, which answers with its camera.
+        connect(&controller, &loupe::app::ApplicationController::sessionStateRequested, &controller, [&controller] {
+            controller.setSessionCamera({{QStringLiteral("distance"), 42.0}, {QStringLiteral("position"), QVariantList{1.0, 2.0, 3.0}}});
+        });
+        controller.openFile(QUrl::fromLocalFile(path));
+        QTRY_VERIFY_WITH_TIMEOUT(opened(controller), 10'000);
+        parts = geometryNodeIds(controller);
+        QCOMPARE(parts.size(), 2);
+        controller.setActiveNodeId(parts.at(0));
+        controller.hideActiveNode();
+        controller.setActiveNodeId(parts.at(1));
+        controller.setSelectionOpacity(0.3);
+        controller.explodeController().setOffset(parts.at(1), {12, 0, 0});
+        auto* section = qobject_cast<loupe::app::tools::SectionController*>(controller.sectionController());
+        section->useAxis({1, 2, 3}, {0, 1, 0}, QStringLiteral("Hole axis"));
+        section->setAxisMode(QStringLiteral("through"));
+        section->setAxisAngle(30);
+        auto* exporting = qobject_cast<loupe::app::exporting::ExportWorkspaceController*>(controller.exportWorkspaceController());
+        exporting->setChecked(parts.at(0), true);
+        exporting->setFilenameOverride(parts.at(0), QStringLiteral("bracket-v2"));
+        exporting->setFormat(QStringLiteral("STL"));
+        auto* drawing = qobject_cast<loupe::app::drawing::DrawingWorkspaceController*>(controller.drawingWorkspaceController());
+        drawing->setCandidateNodeId(parts.at(1));
+        drawing->setCandidateStandardView(QStringLiteral("Top"), 0, 0, -1, 0, 1, 0);
+        drawing->setCandidateScale(1, 2);
+        QVERIFY(!drawing->addCandidateToQueue().isEmpty());
+        controller.setWorkspace(loupe::app::Workspace::Export);
+
+        // Through the file, as the next Loupe reads it; and only once.
+        const loupe::app::platform::SessionStore store(QDir(cache.path()).filePath(QStringLiteral("session")));
+        QVERIFY(store.save(controller.sessionState()));
+        left = store.take();
+        QVERIFY(!left.isEmpty());
+        QVERIFY(store.take().isEmpty());
+    }
+
+    // Opened from the importer, then from the cache.
+    for (const auto& root : {QDir(cache.path()).filePath(QStringLiteral("empty")), cache.path()}) {
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), root);
+        QSignalSpy restored(&controller, &loupe::app::ApplicationController::sessionRestored);
+        controller.setSession(left);
+        // Named before it opens; and left again before it has, it is as it was.
+        QCOMPARE(controller.documentName(), QStringLiteral("controller-restart.step"));
+        QVERIFY(controller.sessionWaiting());
+        QCOMPARE(controller.sessionState(), left);
+        controller.openSession();
+        QCOMPARE(controller.restoredCamera().value(QStringLiteral("distance")).toDouble(), 42.0);
+        QTRY_COMPARE_WITH_TIMEOUT(restored.size(), 1, 10'000);
+        QCOMPARE(restored.at(0).at(0).toMap().value(QStringLiteral("position")).toList().size(), 3);
+        QTRY_VERIFY_WITH_TIMEOUT(opened(controller), 10'000);
+        QCOMPARE(restored.size(), 1);
+        QVERIFY(controller.restoredCamera().isEmpty());
+        QCOMPARE(controller.workspace(), loupe::app::Workspace::Export);
+        QCOMPARE(controller.selectedNodeIds(), QStringList{parts.at(1)});
+        QVERIFY(!controller.isNodeVisible(parts.at(0)));
+        QCOMPARE(controller.nodeOpacity(parts.at(1)), 0.3);
+        QVERIFY(std::abs(controller.explodeController().offsetOf(parts.at(1)).x() - 12.0F) < 1e-3F);
+        QVERIFY(controller.explodeController().blend() > 0.99);
+        const auto* section = qobject_cast<loupe::app::tools::SectionController*>(controller.sectionController());
+        QVERIFY(section->enabled());
+        QCOMPARE(section->axisMode(), QStringLiteral("through"));
+        QCOMPARE(section->axisAngle(), 30.0);
+        QCOMPARE(section->planeLabel(), QStringLiteral("Hole axis"));
+        const auto* exporting = qobject_cast<loupe::app::exporting::ExportWorkspaceController*>(controller.exportWorkspaceController());
+        QVERIFY(exporting->isChecked(parts.at(0)));
+        QCOMPARE(exporting->format(), QStringLiteral("STL"));
+        QVERIFY(exporting->planRows().constFirst().toMap().value(QStringLiteral("filename")).toString().startsWith(QStringLiteral("bracket-v2")));
+        const auto* drawing = qobject_cast<loupe::app::drawing::DrawingWorkspaceController*>(controller.drawingWorkspaceController());
+        QCOMPARE(drawing->queueCount(), 1);
+    }
+
+    // A file that has changed since opens as new; one that is gone says so.
+    {
+        auto changed = left;
+        changed.insert(QStringLiteral("source"), QStringLiteral("another"));
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+        controller.setSession(changed);
+        controller.openSession();
+        QTRY_VERIFY_WITH_TIMEOUT(opened(controller), 10'000);
+        QVERIFY(controller.isNodeVisible(parts.at(0)));
+        QVERIFY(controller.restoredCamera().isEmpty());
+        changed.insert(QStringLiteral("path"), QStringLiteral("/nowhere/gone.step"));
+        loupe::app::ApplicationController missing(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+        missing.setSession(changed);
+        missing.openSession();
+        QCOMPARE(missing.documentState(), loupe::app::DocumentState::Invalid);
+        QVERIFY(!missing.errorMessage().isEmpty());
+    }
 }
 
 void ApplicationControllerTest::exportsTheAssemblyWithoutItsHiddenParts()

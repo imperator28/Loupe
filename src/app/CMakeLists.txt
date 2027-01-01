@@ -11,6 +11,8 @@ qt_add_executable(loupe-app
     platform/GraphicsWarmup.h
     platform/StartupTrace.cpp
     platform/StartupTrace.h
+    platform/SessionStore.cpp
+    platform/SessionStore.h
     platform/WindowManager.cpp
     platform/WindowManager.h
     platform/TempHygiene.cpp

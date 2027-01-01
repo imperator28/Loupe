@@ -124,6 +124,41 @@ void ExportWorkspaceController::reset()
     emit exportStateChanged();
 }
 
+QVariantMap ExportWorkspaceController::state() const
+{
+    QVariantMap names;
+    for (auto it = filenameOverrides_.cbegin(); it != filenameOverrides_.cend(); ++it) names.insert(it.key(), it.value());
+    return {{QStringLiteral("checked"), QStringList(checkedNodeIds_)}, {QStringLiteral("names"), names},
+            // The suggested folder is suggested again.
+            {QStringLiteral("destination"), destinationIsDefault_ ? QString{} : destination_},
+            {QStringLiteral("format"), format_}, {QStringLiteral("coordinates"), coordinates_},
+            {QStringLiteral("grouping"), grouping_}, {QStringLiteral("naming"), namingStrategy_},
+            {QStringLiteral("namingValue"), namingValue_}};
+}
+
+void ExportWorkspaceController::restoreState(const QVariantMap& state)
+{
+    if (state.isEmpty() || exporting_) return;
+    if (const auto folder = state.value(QStringLiteral("destination")).toString(); !folder.isEmpty()) setDestination(folder);
+    setFormat(state.value(QStringLiteral("format")).toString());
+    setCoordinates(state.value(QStringLiteral("coordinates")).toString());
+    setGrouping(state.value(QStringLiteral("grouping")).toString());
+    setNamingStrategy(state.value(QStringLiteral("naming")).toString());
+    setNamingValue(state.value(QStringLiteral("namingValue")).toString());
+    checkedNodeIds_.clear();
+    filenameOverrides_.clear();
+    const auto names = state.value(QStringLiteral("names")).toMap();
+    for (const auto& nodeId : state.value(QStringLiteral("checked")).toStringList()) {
+        const auto* component = picker_.find(nodeId);
+        if (!component || !component->exportable) continue;
+        checkedNodeIds_.append(nodeId);
+        if (names.contains(nodeId)) filenameOverrides_.insert(nodeId, names.value(nodeId).toString());
+    }
+    refreshPlan();
+    ++selectionRevision_;
+    emit selectionChanged();
+}
+
 void ExportWorkspaceController::setDocumentReady(const bool ready)
 {
     if (documentReady_ == ready) return;

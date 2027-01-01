@@ -133,6 +133,9 @@ class ApplicationController : public QObject {
     Q_PROPERTY(QObject* section READ sectionController CONSTANT)
     Q_PROPERTY(QObject* explode READ explodeControllerObject CONSTANT)
     // The Views tool window's saved display states and camera views for this file.
+    // The camera to come back to while a file left open across a restart is opened again:
+    // the viewport's own camera state, or empty.
+    Q_PROPERTY(QVariantMap restoredCamera READ restoredCamera NOTIFY restoredCameraChanged)
     Q_PROPERTY(QObject* savedViews READ savedViewsObject CONSTANT)
     // How long this file took to open (viewMs, previewMs, fullMs; -1 until reached;
     // cached), and every open's record.
@@ -238,6 +241,19 @@ public:
     [[nodiscard]] QVariantMap openTiming() const;
     [[nodiscard]] QObject* openHistoryObject() noexcept { return &models::OpenHistory::shared(); }
     [[nodiscard]] models::SavedViews& savedViews() noexcept { return savedViews_; }
+
+    // Everything about the open file that is not kept with it already, for Loupe to come
+    // back to after it restarts: what is selected, hidden and sectioned, the exploded
+    // layout, pinned measurements, the camera, and what is picked for export. Names, the
+    // tree, the datum, materials and colours are kept as they change. Empty with no file.
+    [[nodiscard]] QVariantMap sessionState();
+    // Names the file a state is of, without opening it yet; openSession() then does.
+    void setSession(const QVariantMap& state);
+    void openSession();
+    [[nodiscard]] bool sessionWaiting() const noexcept { return sessionWaiting_; }
+    [[nodiscard]] QVariantMap restoredCamera() const { return restoredCamera_; }
+    // The viewport's answer to sessionStateRequested.
+    Q_INVOKABLE void setSessionCamera(const QVariantMap& camera) { sessionCamera_ = camera; }
 
     // Saved views (Views tool window). A display state is what is hidden or transparent,
     // with each transparent part's opacity and edges, and isolate; a camera view is the
@@ -391,6 +407,10 @@ signals:
     void cacheHitChanged();
     void modelExtentChanged();
     void fitRequested();
+    void sessionStateRequested();
+    void restoredCameraChanged();
+    // The file is as it was left: its camera last, now that nothing moves it any more.
+    void sessionRestored(const QVariantMap& camera);
     void documentNameChanged();
     void assemblyExportChanged();
     void assemblyExportProgressChanged();
@@ -431,6 +451,10 @@ private:
     void showEditedTree();
     void applyActiveGeometryToMeasurement();
     void setSelection(const QStringList& nodeIds, const QString& activeNodeId);
+    [[nodiscard]] QVariantMap displayState() const;
+    void applyDisplay(const QVariantMap& state);
+    void applySession();
+    void forgetSession();
     [[nodiscard]] QStringList geometryNodesForAction(const QString& nodeId) const;
     [[nodiscard]] QStringList geometryNodesForSelection() const;
     [[nodiscard]] QStringList geometryNodesForScope(const QString& scope) const;
@@ -603,6 +627,10 @@ private:
     tools::ExplodeController explodeController_{this};
     edit::AssemblyEditor assemblyEditor_{this};
     models::SavedViews savedViews_{this};
+    QVariantMap session_; // still to be applied
+    bool sessionWaiting_{false};
+    QVariantMap sessionCamera_;
+    QVariantMap restoredCamera_;
     // Opening time, from the moment the file is opened: first geometry on screen, every
     // part shown, every part fully detailed (ms; -1 until reached).
     void markOpenMilestone(qint64& milestone);

@@ -103,6 +103,8 @@ public:
     [[nodiscard]] bool multiPick() const noexcept;
     [[nodiscard]] QString selectionScope() const { return hasSelectedGeometry_ ? selectionScope_ : QString{}; }
     [[nodiscard]] QVariantList pinnedResults() const { return pinned_; }
+    // Pins from before a restart, in place of any there are.
+    void restorePinned(const QVariantList& pins);
     [[nodiscard]] bool canPin() const noexcept { return result_.valid && !result_.annotation.isEmpty(); }
     // What a pick under the pointer would be, before it is made: {title, detail, eligible,
     // reason}. The hover chip shows it.

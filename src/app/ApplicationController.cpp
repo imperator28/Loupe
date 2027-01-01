@@ -213,6 +213,8 @@ ApplicationController::ApplicationController(const QString& workerExecutable, co
             drawingWorkspaceController_.setDocumentReady(true);
             saveGeometryCache();
             markOpenMilestone(openFullMs_);
+            // From the cache, its own replay does this once every part is there.
+            if (geometryReplayQueue_.isEmpty()) applySession();
             // The importer's own timings follow the last progress; record once they are in.
             const auto request = activeRequestId_;
             QTimer::singleShot(1500, this, [this, request] { if (request == activeRequestId_) recordOpen(); });
@@ -619,6 +621,8 @@ void ApplicationController::openFile(const QUrl& file)
     setActiveNodeId({});
     assemblyTreeModel_.replaceSnapshot({});
     pendingPath_ = sourceFile.absoluteFilePath();
+    // Another file opened in a tab that was to come back to one.
+    if (!session_.isEmpty() && (sessionWaiting_ || pendingPath_ != session_.value(QStringLiteral("path")).toString())) forgetSession();
     // Opening time starts now, as the user sees it.
     openClock_.start();
     openViewMs_ = openPreviewMs_ = openFullMs_ = -1;
@@ -993,35 +997,37 @@ void ApplicationController::recordOpen()
 QString ApplicationController::saveDisplayState(const QString& name)
 {
     if (geometryByNode_.isEmpty()) return {};
-    QJsonArray hidden;
-    QJsonArray transparent;
-    QJsonObject opacity;
-    QJsonArray withoutEdges;
-    int hiddenCount = 0;
-    int transparentCount = 0;
-    for (auto it = geometryByNode_.cbegin(); it != geometryByNode_.cend(); ++it) {
-        const auto& nodeId = it.key();
-        if (!visibilityModel_.isVisible(nodeId)) {
-            hidden.append(nodeId);
-            ++hiddenCount;
-        } else if (visibilityModel_.isGhosted(nodeId)) {
-            transparent.append(nodeId);
-            ++transparentCount;
-            if (opacityByNode_.contains(nodeId)) opacity.insert(nodeId, opacityByNode_.value(nodeId));
-            if (transparentWithoutEdges_.contains(nodeId)) withoutEdges.append(nodeId);
-        }
-    }
+    const auto state = displayState();
+    const auto hiddenCount = state.value(QStringLiteral("hidden")).toList().size();
+    const auto transparentCount = state.value(QStringLiteral("transparent")).toList().size();
     QStringList parts;
     if (viewerPresentation_ == ViewerPresentation::Isolate) parts << tr("Isolated");
     if (hiddenCount > 0) parts << tr("%1 hidden").arg(hiddenCount);
     if (transparentCount > 0) parts << tr("%1 transparent").arg(transparentCount);
-    const auto summary = parts.isEmpty() ? tr("Everything shown") : parts.join(QStringLiteral(" · "));
-    return savedViews_.add(QStringLiteral("display"), name, summary,
-                           {{QStringLiteral("hidden"), hidden.toVariantList()},
-                            {QStringLiteral("transparent"), transparent.toVariantList()},
-                            {QStringLiteral("opacity"), opacity.toVariantMap()},
-                            {QStringLiteral("withoutEdges"), withoutEdges.toVariantList()},
-                            {QStringLiteral("presentation"), static_cast<int>(viewerPresentation_)}});
+    return savedViews_.add(QStringLiteral("display"), name, parts.isEmpty() ? tr("Everything shown") : parts.join(QStringLiteral(" · ")), state);
+}
+
+QVariantMap ApplicationController::displayState() const
+{
+    QVariantList hidden;
+    QVariantList transparent;
+    QVariantMap opacity;
+    QVariantList withoutEdges;
+    for (auto it = geometryByNode_.cbegin(); it != geometryByNode_.cend(); ++it) {
+        const auto& nodeId = it.key();
+        if (!visibilityModel_.isVisible(nodeId)) {
+            hidden.append(nodeId);
+        } else if (visibilityModel_.isGhosted(nodeId)) {
+            transparent.append(nodeId);
+            if (opacityByNode_.contains(nodeId)) opacity.insert(nodeId, opacityByNode_.value(nodeId));
+            if (transparentWithoutEdges_.contains(nodeId)) withoutEdges.append(nodeId);
+        }
+    }
+    return {{QStringLiteral("hidden"), hidden},
+            {QStringLiteral("transparent"), transparent},
+            {QStringLiteral("opacity"), opacity},
+            {QStringLiteral("withoutEdges"), withoutEdges},
+            {QStringLiteral("presentation"), static_cast<int>(viewerPresentation_)}};
 }
 
 QString ApplicationController::saveExplodeLayout(const QString& name)
@@ -1056,6 +1062,12 @@ bool ApplicationController::applyDisplayState(const QString& id)
 {
     const auto state = savedViews_.data(id);
     if (state.isEmpty()) return false;
+    applyDisplay(state);
+    return true;
+}
+
+void ApplicationController::applyDisplay(const QVariantMap& state)
+{
     QSet<QString> hidden;
     QSet<QString> transparent;
     for (const auto& value : state.value(QStringLiteral("hidden")).toList()) hidden.insert(value.toString());
@@ -1077,7 +1089,83 @@ bool ApplicationController::applyDisplayState(const QString& id)
     // Opacity and edges may have changed with nothing else: redraw either way.
     ++visibilityRevision_;
     emit visibilityChanged();
-    return true;
+}
+
+QVariantMap ApplicationController::sessionState()
+{
+    // Not open again yet: still as it was left.
+    if (!session_.isEmpty()) return session_;
+    if (documentPath_.isEmpty()) return {};
+    QVariantMap state{{QStringLiteral("path"), documentPath_},
+                      {QStringLiteral("workspace"), static_cast<int>(workspace_)}};
+    if (documentState_ != DocumentState::TreeReady || !pendingSource_) return state;
+    sessionCamera_.clear();
+    emit sessionStateRequested();
+    state.insert({{QStringLiteral("source"), pendingSource_->hash},
+                  {QStringLiteral("upAxis"), upAxis_},
+                  {QStringLiteral("camera"), sessionCamera_},
+                  {QStringLiteral("selected"), selectedNodeIds_},
+                  {QStringLiteral("active"), activeNodeId_},
+                  {QStringLiteral("display"), displayState()},
+                  {QStringLiteral("unselectable"), QStringList(unselectableNodes_.cbegin(), unselectableNodes_.cend())},
+                  {QStringLiteral("section"), sectionController_.state()},
+                  {QStringLiteral("pins"), measurementController_.pinnedResults()},
+                  {QStringLiteral("export"), exportWorkspaceController_.state()},
+                  {QStringLiteral("drawing"), drawingWorkspaceController_.state()}});
+    if (explodeController_.exploded())
+        state.insert({{QStringLiteral("layout"), explodeController_.layoutSnapshot()},
+                      {QStringLiteral("layoutShown"), explodeController_.blend() > 0.5}});
+    return state;
+}
+
+void ApplicationController::setSession(const QVariantMap& state)
+{
+    session_ = state;
+    sessionWaiting_ = !state.isEmpty();
+    documentPath_ = state.value(QStringLiteral("path")).toString();
+    emit documentNameChanged();
+}
+
+void ApplicationController::openSession()
+{
+    if (!sessionWaiting_) return;
+    sessionWaiting_ = false;
+    setUpAxis(session_.value(QStringLiteral("upAxis")).toString());
+    setWorkspace(static_cast<Workspace>(std::clamp(session_.value(QStringLiteral("workspace")).toInt(), 0, static_cast<int>(Workspace::Drawing))));
+    restoredCamera_ = session_.value(QStringLiteral("camera")).toMap();
+    emit restoredCameraChanged();
+    openFile(QUrl::fromLocalFile(documentPath_));
+    // The file has changed since: what was picked on it may be somewhere else now.
+    if (pendingSource_ && pendingSource_->hash != session_.value(QStringLiteral("source")).toString()) forgetSession();
+}
+
+void ApplicationController::forgetSession()
+{
+    session_.clear();
+    sessionWaiting_ = false;
+    if (restoredCamera_.isEmpty()) return;
+    restoredCamera_.clear();
+    emit restoredCameraChanged();
+}
+
+void ApplicationController::applySession()
+{
+    if (session_.isEmpty() || sessionWaiting_ || documentState_ != DocumentState::TreeReady) return;
+    const auto state = std::exchange(session_, {});
+    applyDisplay(state.value(QStringLiteral("display")).toMap());
+    for (const auto& nodeId : state.value(QStringLiteral("unselectable")).toStringList()) unselectableNodes_.insert(nodeId);
+    if (const auto layout = state.value(QStringLiteral("layout")).toMap(); !layout.isEmpty() && explodeController_.restoreLayout(layout))
+        explodeController_.setBlend(state.value(QStringLiteral("layoutShown")).toBool() ? 1.0 : 0.0);
+    sectionController_.restoreState(state.value(QStringLiteral("section")).toMap());
+    measurementController_.restorePinned(state.value(QStringLiteral("pins")).toList());
+    auto selected = state.value(QStringLiteral("selected")).toStringList();
+    selected.removeIf([this](const QString& nodeId) { return !parentByNode_.contains(nodeId); });
+    setSelection(selected, state.value(QStringLiteral("active")).toString());
+    exportWorkspaceController_.restoreState(state.value(QStringLiteral("export")).toMap());
+    drawingWorkspaceController_.restoreState(state.value(QStringLiteral("drawing")).toMap());
+    const auto camera = restoredCamera_;
+    forgetSession();
+    emit sessionRestored(camera);
 }
 
 void ApplicationController::resetDisplayState()
@@ -1411,7 +1499,10 @@ void ApplicationController::replayGeometryChunk()
             geometryReplayIndex_ = 0;
             if (previewGeometryReceived_) emit importProgressChanged();
             // From the cache, every part is on screen once its geometry is replayed.
-            if (cachedGeometryLoaded_) markOpenMilestone(openPreviewMs_);
+            if (cachedGeometryLoaded_) {
+                markOpenMilestone(openPreviewMs_);
+                applySession();
+            }
             return;
         }
         auto entry = std::move(geometryReplayQueue_[geometryReplayIndex_++]);

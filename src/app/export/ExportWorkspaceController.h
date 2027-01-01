@@ -84,6 +84,9 @@ public:
     // checked, and typed file names stay. Waits for a running export to finish.
     void updateSnapshot(const QString& snapshotJson);
     void reset();
+    // What is picked and how it is written, and back to it: across a restart.
+    [[nodiscard]] QVariantMap state() const;
+    void restoreState(const QVariantMap& state);
     void setDocumentReady(bool ready);
     void setExportRequestId(std::uint64_t requestId);
     void handleExportProgress(int rowIndex, int rowCount, const QString& stage, double fraction);

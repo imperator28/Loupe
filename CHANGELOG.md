@@ -26,6 +26,9 @@
   brings the file's own back (#47).
 - Names, tree and datum are kept per file, never written to the file you opened, and undone with
   Ctrl/⌘+Z like a colour or a material.
+- **Restart to update keeps your work open**: the same windows and tabs come back, each file with
+  its view, selection, hidden and transparent parts, section, exploded layout, pinned
+  measurements and what was picked for Export and Drawing.
 - **Panels show all of their content**: the exploded view, Properties, Export and Drawing panels
   no longer cut text and controls off at their edge, and Properties scrolls in a short window.
 - **The 3D view fills its panel** to the rounded edge, with no band around it.

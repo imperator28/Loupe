@@ -191,6 +191,44 @@ void SectionController::setAxisAngle(const double degrees)
     emit changed();
 }
 
+QVariantMap SectionController::state() const
+{
+    return {{QStringLiteral("enabled"), enabled_}, {QStringLiteral("axis"), static_cast<int>(axis_)},
+            {QStringLiteral("position"), position_}, {QStringLiteral("flipped"), flipped_},
+            {QStringLiteral("cap"), capEnabled_}, {QStringLiteral("sliceOnly"), sliceOnly_},
+            {QStringLiteral("sliceDisplay"), sliceDisplay_}, {QStringLiteral("borderColor"), sliceBorderColor_},
+            {QStringLiteral("borderWidth"), sliceBorderWidth_}, {QStringLiteral("onPlane"), usingSelectedPlane_},
+            {QStringLiteral("normal"), planeNormal_}, {QStringLiteral("offset"), planeOffset_},
+            {QStringLiteral("label"), planeLabel_}, {QStringLiteral("onAxis"), usingAxis_},
+            {QStringLiteral("through"), axisThrough_}, {QStringLiteral("angle"), axisAngle_},
+            {QStringLiteral("axisPoint"), axisPoint_}, {QStringLiteral("axisDirection"), axisDirection_}};
+}
+
+void SectionController::restoreState(const QVariantMap& state)
+{
+    if (state.isEmpty()) return;
+    cancelPlanePick();
+    axis_ = static_cast<SectionAxis>(std::clamp(state.value(QStringLiteral("axis")).toInt(), 0, 2));
+    position_ = state.value(QStringLiteral("position")).toDouble();
+    flipped_ = state.value(QStringLiteral("flipped")).toBool();
+    capEnabled_ = state.value(QStringLiteral("cap")).toBool();
+    sliceOnly_ = state.value(QStringLiteral("sliceOnly")).toBool();
+    sliceDisplay_ = state.value(QStringLiteral("sliceDisplay")).toString();
+    sliceBorderColor_ = state.value(QStringLiteral("borderColor")).toString();
+    sliceBorderWidth_ = state.value(QStringLiteral("borderWidth")).toDouble();
+    usingSelectedPlane_ = state.value(QStringLiteral("onPlane")).toBool();
+    planeNormal_ = state.value(QStringLiteral("normal")).value<QVector3D>();
+    planeOffset_ = state.value(QStringLiteral("offset")).toDouble();
+    planeLabel_ = state.value(QStringLiteral("label")).toString();
+    usingAxis_ = state.value(QStringLiteral("onAxis")).toBool();
+    axisThrough_ = state.value(QStringLiteral("through")).toBool();
+    axisAngle_ = state.value(QStringLiteral("angle")).toDouble();
+    axisPoint_ = state.value(QStringLiteral("axisPoint")).value<QVector3D>();
+    axisDirection_ = state.value(QStringLiteral("axisDirection")).value<QVector3D>();
+    enabled_ = state.value(QStringLiteral("enabled")).toBool();
+    emit changed();
+}
+
 void SectionController::beginPlanePick()
 {
     if (pickingPlane_) return;

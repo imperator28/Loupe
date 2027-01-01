@@ -69,7 +69,11 @@ Item {
                 details.open()
             }
         }
-        function onQuitRequested() { Qt.quit() }
+        function onQuitRequested() {
+            // What is open comes back in the new version.
+            Windows.saveSession()
+            Qt.quit()
+        }
     }
 
     RowLayout {
@@ -207,7 +211,7 @@ Item {
             Label {
                 Layout.fillWidth: true
                 visible: root.ready
-                text: qsTr("Loupe restarts with your files closed; the new version opens in the same place.")
+                text: qsTr("Loupe restarts and opens your files again, as you left them.")
                 color: root.theme.muted
                 wrapMode: Text.WordWrap
             }
