@@ -53,6 +53,8 @@ ApplicationWindow {
     readonly property ApplicationController controller: documents.active
     property ThemePreference themePreference: ThemePreference {}
     property WindowChrome windowChrome: WindowChrome {}
+    // The File menu's exports of a drawing: "pdf" or "dxf".
+    signal sheetRequested(string what)
     property FileAssociation fileAssociation: FileAssociation {}
     readonly property color themeForeground: appTheme.foreground
     readonly property color themeMuted: appTheme.muted
@@ -236,6 +238,8 @@ ApplicationWindow {
             }
             Inspect.ThemedMenuItem {
                 theme: appTheme
+                visible: !root.controller.isSheet
+                height: visible ? implicitHeight : 0
                 text: root.controller.hiddenPartCount > 0
                       ? qsTr("Export Assembly Without %n Hidden Part(s)…", "", root.controller.hiddenPartCount)
                       : qsTr("Export Assembly…")
@@ -245,20 +249,43 @@ ApplicationWindow {
             }
             Inspect.ThemedMenuItem {
                 theme: appTheme
+                visible: !root.controller.isSheet
+                height: visible ? implicitHeight : 0
                 text: qsTr("Export Exploded Assembly…")
                 enabled: root.controller.documentState === AppState.TreeReady && !root.controller.importInProgress
                          && !root.controller.assemblyExportInProgress && root.controller.explode.exploded
                 onTriggered: root.controller.requestExplodedExport()
             }
+            // A drawing (#57): what is shown and what was changed, as another file.
+            Inspect.ThemedMenuItem {
+                theme: appTheme
+                visible: root.controller.isSheet
+                height: visible ? implicitHeight : 0
+                text: qsTr("Export as PDF…")
+                enabled: root.controller.documentState === AppState.SheetReady
+                onTriggered: root.sheetRequested("pdf")
+            }
+            Inspect.ThemedMenuItem {
+                theme: appTheme
+                visible: root.controller.isSheet
+                height: visible ? implicitHeight : 0
+                text: qsTr("Export as DXF…")
+                enabled: root.controller.documentState === AppState.SheetReady
+                onTriggered: root.sheetRequested("dxf")
+            }
             // Two columns, to rename many parts in a spreadsheet (#46).
             Inspect.ThemedMenuItem {
                 theme: appTheme
+                visible: !root.controller.isSheet
+                height: visible ? implicitHeight : 0
                 text: qsTr("Export Part Names…")
                 enabled: root.controller.documentState === AppState.TreeReady && root.controller.assemblyEditor.ready
                 onTriggered: namesExportDialog.open()
             }
             Inspect.ThemedMenuItem {
                 theme: appTheme
+                visible: !root.controller.isSheet
+                height: visible ? implicitHeight : 0
                 text: qsTr("Import Part Names…")
                 enabled: root.controller.documentState === AppState.TreeReady && root.controller.assemblyEditor.ready
                 onTriggered: namesImportDialog.open()
@@ -811,6 +838,14 @@ ApplicationWindow {
                         controller: documentView.document
                         theme: appTheme
                         preferences: root.themePreference
+                        id: sheetWorkspace
+                        Connections {
+                            target: root
+                            function onSheetRequested(what) {
+                                if (documentView.document !== root.controller) return
+                                if (what === "dxf") sheetWorkspace.chooseDxf(); else sheetWorkspace.send(what)
+                            }
+                        }
                     }
                 }
 

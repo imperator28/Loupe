@@ -1,5 +1,7 @@
 #include "app/sheet/SheetView.h"
 
+#include "app/sheet/SheetExport.h"
+
 #include <QFutureWatcher>
 #include <QMatrix4x4>
 #include <QNativeGestureEvent>
@@ -13,6 +15,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -141,16 +144,22 @@ public:
         appendChildNode(&whole);
         appendChildNode(&detail);
         appendChildNode(&words);
+        appendChildNode(&notes);
+        appendChildNode(&noteWords);
         appendChildNode(&marks);
-        for (QSGNode* node : {static_cast<QSGNode*>(&whole), static_cast<QSGNode*>(&detail), static_cast<QSGNode*>(&words), static_cast<QSGNode*>(&marks)})
+        for (QSGNode* node : {static_cast<QSGNode*>(&whole), static_cast<QSGNode*>(&detail), static_cast<QSGNode*>(&words), static_cast<QSGNode*>(&notes), static_cast<QSGNode*>(&noteWords),
+                              static_cast<QSGNode*>(&marks)})
             node->setFlag(QSGNode::OwnedByParent, false);
     }
     ~SheetNode() override { removeAllChildNodes(); }
     MeshNode whole;
     MeshNode detail;
     QSGNode words;
+    MeshNode notes;
+    QSGNode noteWords;
     MeshNode marks;
     std::vector<WordsNode*> groups;
+    std::vector<WordsNode*> noteGroups;
 };
 
 // --- the view ---------------------------------------------------------------------------------
@@ -177,15 +186,30 @@ void SheetView::setSheetObject(QObject* sheet)
 {
     auto* controller = qobject_cast<SheetController*>(sheet);
     if (controller == sheet_) return;
-    if (sheet_) disconnect(sheet_, nullptr, this, nullptr);
+    if (sheet_) {
+        disconnect(sheet_, nullptr, this, nullptr);
+        disconnect(&sheet_->measure(), nullptr, this, nullptr);
+        disconnect(&sheet_->edit(), nullptr, this, nullptr);
+    }
     sheet_ = controller;
     if (sheet_) {
         connect(sheet_, &SheetController::pageChanged, this, &SheetView::showPage);
         connect(sheet_, &SheetController::shownChanged, this, &SheetView::rebuild);
-        connect(sheet_, &SheetController::marksChanged, this, [this] {
+        const auto& measure = sheet_->measure();
+        connect(&measure, &SheetMeasure::changed, this, &SheetView::marksMoved);
+        connect(&measure, &SheetMeasure::pinnedChanged, this, &SheetView::marksMoved);
+        connect(&measure, &SheetMeasure::hoverChanged, this, [this] {
             marksDirty_ = true;
-            emit markPositionChanged();
             update();
+        });
+        const auto& edit = sheet_->edit();
+        connect(&edit, &SheetEdit::drawingChanged, this, &SheetView::notesMoved);
+        connect(&edit, &SheetEdit::changed, this, &SheetView::notesMoved);
+        connect(&edit, &SheetEdit::selectionChanged, this, &SheetView::notesMoved);
+        connect(&edit, &SheetEdit::toolChanged, this, [this] {
+            if (!sheet_->edit().active() || sheet_->edit().tool() == QStringLiteral("select")) unsetCursor();
+            else setCursor(Qt::CrossCursor);
+            if (sheet_->edit().active()) sheet_->measure().hoverNothing();
         });
         connect(sheet_, &SheetController::goTo, this, [this](const double x, const double y, const double w, const double h) {
             centre_ = {x, y};
@@ -224,6 +248,15 @@ void SheetView::setMeasureColor(const QColor& color)
 {
     if (measureColor_ == color) return;
     measureColor_ = color;
+    marksDirty_ = true;
+    emit colorsChanged();
+    update();
+}
+
+void SheetView::setPinColors(const QVariantMap& colors)
+{
+    if (pinColors_ == colors) return;
+    pinColors_ = colors;
     marksDirty_ = true;
     emit colorsChanged();
     update();
@@ -286,7 +319,7 @@ void SheetView::showPage()
     scene_ = sheet_ ? sheet_->current() : nullptr;
     whole_.reset();
     detail_.reset();
-    wholeDirty_ = detailDirty_ = wordsDirty_ = marksDirty_ = true;
+    wholeDirty_ = detailDirty_ = wordsDirty_ = marksDirty_ = notesDirty_ = true;
     if (std::exchange(drawn_, false)) emit drawnChanged();
     if (scene_) {
         if (const auto view = sheet_->view(); view.scale > 0) {
@@ -314,10 +347,29 @@ void SheetView::geometryChange(const QRectF& now, const QRectF& before)
 void SheetView::moved()
 {
     if (sheet_ && scene_ && scale_ > 0) sheet_->setView({centre_, fitted_ ? 0 : scale_});
-    marksDirty_ = true; // their sizes are in pixels
     detailTimer_.start();
+    marksMoved(); // their sizes are in pixels
+}
+
+void SheetView::marksMoved()
+{
+    marksDirty_ = true;
+    ++revision_;
     emit markPositionChanged();
     update();
+}
+
+void SheetView::notesMoved()
+{
+    notesDirty_ = marksDirty_ = true;
+    update();
+}
+
+bool SheetView::editing() const { return sheet_ && sheet_->edit().active(); }
+
+SheetEdit::Pointer SheetView::pointerAt(const QPointF point, const Qt::KeyboardModifiers modifiers) const
+{
+    return {drawingAt(point), kReach / scale_, (modifiers & Qt::ShiftModifier) != 0, twice_};
 }
 
 void SheetView::panBy(const QPointF by)
@@ -346,20 +398,8 @@ void SheetView::zoomBy(const double factor) { zoomAt({width() / 2, height() / 2}
 QPointF SheetView::markPosition() const
 {
     if (!sheet_) return {};
-    const auto& marks = sheet_->marks();
-    const auto& m = marks.measurement;
-    if (m.valid) {
-        if (m.mark == Measurement::Mark::Angle) return screenAt(m.corner);
-        if (m.mark == Measurement::Mark::Distance || m.mark == Measurement::Mark::Radius) return screenAt((m.from + m.to) * 0.5);
-        return screenAt(m.mark == Measurement::Mark::Label ? m.from : marks.picks.back().at);
-    }
-    if (marks.region.closed && !marks.region.loops.empty()) {
-        Box box;
-        for (const auto& p : marks.region.loops.front()) box.add(p);
-        return screenAt({(box.minX + box.maxX) / 2, (box.minY + box.maxY) / 2});
-    }
-    if (!marks.picks.empty()) return screenAt(marks.picks.back().at);
-    return {};
+    const auto at = SheetMeasure::tagAt(sheet_->measure().picks(), sheet_->measure().outcome());
+    return at ? screenAt(*at) : QPointF(-1e6, -1e6);
 }
 
 // --- building ---------------------------------------------------------------------------------
@@ -384,7 +424,7 @@ std::uint32_t SheetView::colorOf(const Color& color) const
 
 void SheetView::rebuild()
 {
-    wordsDirty_ = true;
+    wordsDirty_ = notesDirty_ = marksDirty_ = true;
     requestMesh(true);
 }
 
@@ -443,7 +483,7 @@ Mesh SheetView::markMesh() const
     if (!sheet_ || !scene_ || scale_ <= 0) return mesh;
     mesh.origin = centre_;
     const auto& scene = scene_->scene;
-    const auto& marks = sheet_->marks();
+    const auto& measured = sheet_->measure();
     const auto pack = [](const QColor& c, const double alpha) {
         return static_cast<std::uint32_t>(std::lround(alpha * 255)) << 24 | static_cast<std::uint32_t>(c.blue()) << 16 | static_cast<std::uint32_t>(c.green()) << 8
             | static_cast<std::uint32_t>(c.red());
@@ -481,52 +521,129 @@ Mesh SheetView::markMesh() const
         if (points.size() < 20'000) path(points, pixels, color);
     };
 
-    const auto solid = pack(measureColor_, 1);
-    const auto& region = marks.region;
-    if (region.closed) {
-        std::vector<Vec> triangles;
-        triangulate(region.loops, triangles);
-        for (const auto& p : triangles) {
-            const auto [x, y] = local(p);
-            mesh.triangles.push_back(static_cast<std::uint32_t>(mesh.corners.size()));
-            mesh.corners.push_back({x, y, 0, 0, 0, 0, 0, 0, pack(measureColor_, 0.18)});
+    // A set of picks and what they measure; kept ones thinner, under the one in progress.
+    const auto show = [&](const std::vector<SheetMeasure::Pick>& picks, const Measurement& m, const QColor& color, const bool kept) {
+        const auto solid = pack(color, 1);
+        for (const auto& pick : picks) {
+            const auto& region = pick.region;
+            if (region.closed) {
+                std::vector<Vec> triangles;
+                triangulate(region.loops, triangles);
+                for (const auto& p : triangles) {
+                    const auto [x, y] = local(p);
+                    mesh.triangles.push_back(static_cast<std::uint32_t>(mesh.corners.size()));
+                    mesh.corners.push_back({x, y, 0, 0, 0, 0, 0, 0, pack(color, kept ? 0.1 : 0.18)});
+                }
+                for (auto loop : region.loops) {
+                    if (!loop.empty()) loop.push_back(loop.front());
+                    path(loop, 2, solid);
+                }
+            }
+            for (const auto& [from, to] : region.gaps) {
+                line(from, to, 2, solid);
+                ring((from + to) * 0.5, std::max(9.0, length(to - from) * scale_ / 2 + 5), 2, solid);
+            }
+            outline(pick.target, kept ? 2 : 3, solid);
+            if (pick.target.kind == Target::Kind::Point) disc(pick.target.at, 4, solid);
         }
-        for (auto loop : region.loops) {
-            if (!loop.empty()) loop.push_back(loop.front());
-            path(loop, 2, solid);
+        if (m.valid && (m.mark == Measurement::Mark::Distance || m.mark == Measurement::Mark::Radius)) {
+            line(m.from, m.to, 1.5, solid);
+            disc(m.from, 3, solid);
+            disc(m.to, 3, solid);
         }
-    } else {
-        for (const auto& [from, to] : region.gaps) {
-            line(from, to, 2, solid);
-            ring((from + to) * 0.5, std::max(9.0, length(to - from) * scale_ / 2 + 5), 2, solid);
+        if (m.valid && m.mark == Measurement::Mark::Angle) {
+            const auto one = unit(m.from - m.corner);
+            const auto other = unit(m.to - m.corner);
+            const auto radius = 36 / scale_;
+            const auto start = std::atan2(one.y, one.x);
+            const auto sweep = std::atan2(cross(one, other), dot(one, other));
+            std::vector<Vec> points;
+            for (int i = 0; i <= 24; ++i) points.push_back(m.corner + Vec{std::cos(start + sweep * i / 24), std::sin(start + sweep * i / 24)} * radius);
+            path(points, 1.5, solid);
+            line(m.corner, m.corner + one * (radius * 1.25), 1, solid);
+            line(m.corner, m.corner + other * (radius * 1.25), 1, solid);
         }
+    };
+    if (editing()) {
+        const auto& edit = sheet_->edit();
+        const auto entities = [&](const std::vector<std::uint32_t>& list, const double pixels, const std::uint32_t color) {
+            if (list.empty()) return;
+            std::vector<char> in(scene.entityBoxes.size(), 0);
+            for (const auto entity : list)
+                if (entity < in.size()) in[entity] = 1;
+            const auto view = visibleRegion();
+            std::vector<Vec> points;
+            for (const auto& item : scene.items) {
+                // What is off the screen, or so much that it is one block of colour anyway, is left out.
+                if (!in[item.entity] || !item.box.intersects(view) || mesh.corners.size() > 2'000'000) continue;
+                for (auto p = item.first; p < item.first + item.count; ++p) {
+                    const auto& prim = scene.prims[p];
+                    if (prim.kind == Prim::Kind::Text) {
+                        const auto box = primBox(scene, prim).grown(2 / scale_);
+                        path({{box.minX, box.minY}, {box.maxX, box.minY}, {box.maxX, box.maxY}, {box.minX, box.maxY}, {box.minX, box.minY}}, 1.5, color);
+                        continue;
+                    }
+                    points.clear();
+                    flatten(scene, prim, 0.3 / scale_, points);
+                    path(points, pixels, color);
+                }
+            }
+        };
+        const auto notes = [&](const std::vector<std::uint32_t>& ids, const double pixels, const std::uint32_t color) {
+            if (ids.empty()) return;
+            for (const auto& note : edit.notesShown()) {
+                if (std::find(ids.begin(), ids.end(), note.id) == ids.end() || note.id == 0) continue;
+                const auto shape = shapeOf(note, edit.style());
+                for (const auto& stroke : shape.strokes) path(stroke, pixels, color);
+                for (const auto& label : shape.labels) {
+                    const auto wide = edit.style().width(label.text) * label.height;
+                    const auto pad = 3 / scale_;
+                    const Vec up{-label.along.y, label.along.x};
+                    const auto from = (label.centred ? label.at - label.along * (wide / 2) : label.at) - label.along * pad - up * (pad + label.height * 0.2);
+                    const auto across = label.along * (wide + 2 * pad);
+                    const auto rise = up * (label.height * 1.2 + 2 * pad);
+                    path({from, from + across, from + across + rise, from + rise, from}, 1.5, color);
+                }
+            }
+        };
+        const auto soft = pack(accent_, 0.5);
+        if (const auto entity = edit.hoveredEntity()) entities({*entity}, 4, soft);
+        if (const auto note = edit.hoveredNote()) notes({*note}, 4, soft);
+        entities(edit.selectedEntities(), 3, pack(accent_, 0.9));
+        notes(edit.selectedNotes(), 3, pack(accent_, 0.45));
+        if (const auto band = edit.band()) {
+            const std::array<Vec, 4> corners{Vec{band->minX, band->minY}, Vec{band->maxX, band->minY}, Vec{band->maxX, band->maxY}, Vec{band->minX, band->maxY}};
+            for (const auto i : {0, 1, 2, 0, 2, 3}) {
+                const auto [x, y] = local(corners[static_cast<std::size_t>(i)]);
+                mesh.triangles.push_back(static_cast<std::uint32_t>(mesh.corners.size()));
+                mesh.corners.push_back({x, y, 0, 0, 0, 0, 0, 0, pack(accent_, 0.12)});
+            }
+            const std::vector<Vec> edge{corners[0], corners[1], corners[2], corners[3], corners[0]};
+            if (edit.bandTouches()) {
+                std::vector<Vec> pieces;
+                double phase = 0;
+                dash(edge, {5 / scale_, -4 / scale_}, 1, phase, pieces);
+                for (std::size_t i = 0; i + 1 < pieces.size(); i += 2) line(pieces[i], pieces[i + 1], 1.25, pack(accent_, 1));
+            } else {
+                path(edge, 1.25, pack(accent_, 1));
+            }
+        }
+        return mesh;
     }
-    if (marks.hover) {
-        const auto color = pack(accent_, 0.55);
-        if (marks.hover->kind == Target::Kind::Point) ring(marks.hover->at, marks.snap == SnapKind::Centre ? 7 : 5, 2, pack(accent_, 1));
-        else outline(*marks.hover, 4, color);
-    }
-    for (const auto& pick : marks.picks) {
-        outline(pick, 3, solid);
-        if (pick.kind == Target::Kind::Point) disc(pick.at, 4, solid);
-    }
-    const auto& m = marks.measurement;
-    if (m.valid && (m.mark == Measurement::Mark::Distance || m.mark == Measurement::Mark::Radius)) {
-        line(m.from, m.to, 1.5, solid);
-        disc(m.from, 3, solid);
-        disc(m.to, 3, solid);
-    }
-    if (m.valid && m.mark == Measurement::Mark::Angle) {
-        const auto one = unit(m.from - m.corner);
-        const auto other = unit(m.to - m.corner);
-        const auto radius = 36 / scale_;
-        const auto start = std::atan2(one.y, one.x);
-        auto sweep = std::atan2(cross(one, other), dot(one, other));
-        std::vector<Vec> points;
-        for (int i = 0; i <= 24; ++i) points.push_back(m.corner + Vec{std::cos(start + sweep * i / 24), std::sin(start + sweep * i / 24)} * radius);
-        path(points, 1.5, solid);
-        line(m.corner, m.corner + one * (radius * 1.25), 1, solid);
-        line(m.corner, m.corner + other * (radius * 1.25), 1, solid);
+    for (const auto* pin : measured.pinsShown()) show(pin->picks, pin->outcome.measurement, pinColors_.value(pin->color, measureColor_).value<QColor>(), true);
+    show(measured.picks(), measured.outcome().measurement, measureColor_, false);
+    // What a click would take; the overlay marks the point itself.
+    if (const auto& hover = measured.hovered()) {
+        const auto& target = hover->target;
+        outline(target, 4, pack(accent_, 0.55));
+        // A circle's centre can be picked too, and nothing else says where it is.
+        const auto onIt = target.kind != Target::Kind::Point || hover->snap == SnapKind::On || hover->snap == SnapKind::Middle;
+        if (const auto& prim = scene.prims[target.prim]; onIt && !hover->free && target.kind != Target::Kind::None && prim.kind == Prim::Kind::Arc) {
+            const auto arm = 5 / scale_;
+            const auto faint = pack(accent_, 0.8);
+            line(prim.a - Vec{arm, 0}, prim.a + Vec{arm, 0}, 1.5, faint);
+            line(prim.a - Vec{0, arm}, prim.a + Vec{0, arm}, 1.5, faint);
+        }
     }
     return mesh;
 }
@@ -540,7 +657,7 @@ QSGNode* SheetView::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
     }
     if (!node) {
         node = new SheetNode;
-        wholeDirty_ = detailDirty_ = wordsDirty_ = marksDirty_ = true;
+        wholeDirty_ = detailDirty_ = wordsDirty_ = marksDirty_ = notesDirty_ = true;
     }
     const auto place = [this](const Vec p) { return screenAt(p); };
     static const Mesh nothing;
@@ -560,55 +677,77 @@ QSGNode* SheetView::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
     if (std::exchange(marksDirty_, false)) node->marks.setMesh(markMesh());
     node->marks.place(place, scale_);
 
-    if (std::exchange(wordsDirty_, false)) {
-        for (auto* group : node->groups) delete group;
-        node->groups.clear();
-        using Key = std::tuple<QString, long long, long long, long long, long long, std::uint32_t>;
-        std::map<Key, WordsNode*> groups;
+    const auto notes = std::exchange(notesDirty_, false);
+    if (notes) {
+        NoteMeshOptions options;
+        options.origin = {(scene_->scene.box.minX + scene_->scene.box.maxX) / 2, (scene_->scene.box.minY + scene_->scene.box.maxY) / 2};
+        options.color = [this](const Color& color) { return colorOf(color); };
+        node->notes.setMesh(noteMesh(sheet_->edit().notesShown(), sheet_->edit().style(), options));
+    }
+    node->notes.place(place, scale_);
+
+    // Words alike but for their place go into one node, laid out from the first of them.
+    using Key = std::tuple<QString, long long, long long, long long, long long, std::uint32_t>;
+    std::map<Key, WordsNode*> alike;
+    QTextOption option;
+    option.setWrapMode(QTextOption::NoWrap);
+    const auto write = [&](const TextPiece& piece, const std::uint32_t color, QSGNode& parent, std::vector<WordsNode*>& groups) {
         const auto round = [](const double v) { return std::llround(v * 1e7); };
-        QTextOption option;
-        option.setWrapMode(QTextOption::NoWrap);
+        const auto& placed = piece.placed;
+        const auto across = placed.u.x * placed.v.y - placed.u.y * placed.v.x;
+        if (std::abs(across) < 1e-18) return;
+        auto*& group = alike[{piece.font.key(), round(placed.u.x), round(placed.u.y), round(placed.v.x), round(placed.v.y), color}];
+        if (!group) {
+            group = new WordsNode;
+            group->placed = placed;
+            group->height = length(placed.v) * kPiecePixels * 0.7;
+            group->shown = new QSGOpacityNode;
+            group->text = window()->createTextNode();
+            group->text->setColor(QColor(static_cast<int>(color & 0xFF), static_cast<int>(color >> 8 & 0xFF), static_cast<int>(color >> 16 & 0xFF)));
+            group->shown->appendChildNode(group->text);
+            group->appendChildNode(group->shown);
+            parent.appendChildNode(group);
+            groups.push_back(group);
+        }
+        // Where this one starts, in the first one's font pixels.
+        const auto d = placed.origin - group->placed.origin;
+        const auto x = cross(d, placed.v) / across;
+        const auto y = cross(placed.u, d) / across;
+        QTextLayout layout(piece.text, piece.font);
+        layout.setTextOption(option);
+        layout.beginLayout();
+        auto line = layout.createLine();
+        line.setLineWidth(1e7);
+        layout.endLayout();
+        group->text->addTextLayout({x, y - line.ascent()}, &layout);
+    };
+    const auto clear = [&](std::vector<WordsNode*>& groups) {
+        for (auto* group : groups) delete group;
+        groups.clear();
+        alike.clear();
+    };
+    if (std::exchange(wordsDirty_, false)) {
+        clear(node->groups);
         for (const auto& words : scene_->words) {
             const auto& item = scene_->scene.items[words.item];
-            if (!sheet_->shown().has(item)) continue;
-            const auto& placed = words.piece.placed;
-            const auto across = placed.u.x * placed.v.y - placed.u.y * placed.v.x;
-            if (std::abs(across) < 1e-18) continue;
-            const auto color = colorOf(item.color);
-            auto*& group = groups[{words.piece.font.key(), round(placed.u.x), round(placed.u.y), round(placed.v.x), round(placed.v.y), color}];
-            if (!group) {
-                group = new WordsNode;
-                group->placed = placed;
-                group->height = length(placed.v) * kPiecePixels * 0.7;
-                group->shown = new QSGOpacityNode;
-                group->text = window()->createTextNode();
-                group->text->setColor(QColor(static_cast<int>(color & 0xFF), static_cast<int>(color >> 8 & 0xFF), static_cast<int>(color >> 16 & 0xFF)));
-                group->shown->appendChildNode(group->text);
-                group->appendChildNode(group->shown);
-                node->words.appendChildNode(group);
-                node->groups.push_back(group);
-            }
-            // Where this one starts, in the first one's font pixels.
-            const auto d = placed.origin - group->placed.origin;
-            const auto x = cross(d, placed.v) / across;
-            const auto y = cross(placed.u, d) / across;
-            QTextLayout layout(words.piece.text, words.piece.font);
-            layout.setTextOption(option);
-            layout.beginLayout();
-            auto line = layout.createLine();
-            line.setLineWidth(1e7);
-            layout.endLayout();
-            group->text->addTextLayout({x, y - line.ascent()}, &layout);
+            if (sheet_->shown().has(item)) write(words.piece, colorOf(item.color), node->words, node->groups);
         }
     }
-    for (auto* group : node->groups) {
-        group->shown->setOpacity(group->height * scale_ >= kSmallestText ? 1 : 0);
-        const auto at = screenAt(group->placed.origin);
-        const auto& u = group->placed.u;
-        const auto& v = group->placed.v;
-        const auto s = static_cast<float>(scale_);
-        group->setMatrix(QMatrix4x4(static_cast<float>(u.x) * s, static_cast<float>(v.x) * s, 0, static_cast<float>(at.x()),
-                                    -static_cast<float>(u.y) * s, -static_cast<float>(v.y) * s, 0, static_cast<float>(at.y()), 0, 0, 1, 0, 0, 0, 0, 1));
+    if (notes) {
+        clear(node->noteGroups);
+        for (const auto& note : sheet_->edit().notesShown())
+            for (const auto& label : shapeOf(note, sheet_->edit().style()).labels) write(notePiece(label), colorOf(note.color), node->noteWords, node->noteGroups);
+    }
+    for (const auto* groups : {&node->groups, &node->noteGroups}) {
+        for (auto* group : *groups) {
+            group->shown->setOpacity(group->height * scale_ >= kSmallestText ? 1 : 0);
+            const auto at = screenAt(group->placed.origin);
+            const auto& u = group->placed.u;
+            const auto& v = group->placed.v;
+            const auto s = static_cast<float>(scale_);
+            group->setMatrix(QMatrix4x4(static_cast<float>(u.x) * s, static_cast<float>(v.x) * s, 0, static_cast<float>(at.x()),
+                                        -static_cast<float>(u.y) * s, -static_cast<float>(v.y) * s, 0, static_cast<float>(at.y()), 0, 0, 1, 0, 0, 0, 0, 1));
+        }
     }
     if (whole_ && !drawn_) {
         drawn_ = true;
@@ -621,12 +760,29 @@ QSGNode* SheetView::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
 
 void SheetView::mousePressEvent(QMouseEvent* event)
 {
+    const auto typing = editing() && !sheet_->edit().typing().isEmpty();
     forceActiveFocus(Qt::MouseFocusReason);
     pressed_ = event->button();
     pressedAt_ = lastAt_ = event->position();
     dragged_ = false;
     if (pressed_ == Qt::MiddleButton) setCursor(Qt::ClosedHandCursor);
+    if (pressed_ == Qt::LeftButton && editing() && scale_ > 0) {
+        if (typing) {
+            // A click beside text being typed only finishes it.
+            sheet_->edit().settleTyping();
+            pressed_ = Qt::NoButton;
+        } else {
+            sheet_->edit().press(pointerAt(event->position(), event->modifiers()));
+        }
+    }
     event->accept();
+}
+
+void SheetView::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    twice_ = true;
+    mousePressEvent(event);
+    twice_ = false;
 }
 
 void SheetView::mouseMoveEvent(QMouseEvent* event)
@@ -636,14 +792,21 @@ void SheetView::mouseMoveEvent(QMouseEvent* event)
     // button to pan with.
     const auto touch = event->device() && event->device()->type() == QInputDevice::DeviceType::TouchScreen;
     if (QLineF(at, pressedAt_).length() > (touch ? 10 : 3)) dragged_ = true;
-    if (dragged_ && (pressed_ == Qt::MiddleButton || touch)) panBy(at - lastAt_);
+    if (pressed_ == Qt::LeftButton && editing() && scale_ > 0) sheet_->edit().move(pointerAt(at, event->modifiers()), true);
+    else if (dragged_ && (pressed_ == Qt::MiddleButton || touch)) panBy(at - lastAt_);
     lastAt_ = at;
 }
 
 void SheetView::mouseReleaseEvent(QMouseEvent* event)
 {
-    if (pressed_ == Qt::MiddleButton) unsetCursor();
-    if (pressed_ == Qt::LeftButton && !dragged_ && sheet_ && scale_ > 0) sheet_->clickAt(drawingAt(event->position()), kReach / scale_);
+    const auto drawing = editing() && sheet_->edit().tool() != QStringLiteral("select");
+    if (pressed_ == Qt::MiddleButton) drawing ? setCursor(Qt::CrossCursor) : unsetCursor();
+    if (pressed_ == Qt::LeftButton && editing()) {
+        if (scale_ > 0) sheet_->edit().release(pointerAt(event->position(), event->modifiers()));
+    } else if (pressed_ == Qt::LeftButton && !dragged_ && sheet_ && scale_ > 0) {
+        const auto adds = event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier);
+        sheet_->measure().clickAt(drawingAt(event->position()), kReach / scale_, adds != 0);
+    }
     pressed_ = Qt::NoButton;
 }
 
@@ -655,12 +818,15 @@ void SheetView::mouseUngrabEvent()
 
 void SheetView::hoverMoveEvent(QHoverEvent* event)
 {
-    if (sheet_ && scale_ > 0 && pressed_ == Qt::NoButton) sheet_->hoverAt(drawingAt(event->position()), kReach / scale_);
+    if (editing() && scale_ > 0 && pressed_ == Qt::NoButton) sheet_->edit().move(pointerAt(event->position(), event->modifiers()), false);
+    else if (sheet_ && scale_ > 0 && pressed_ == Qt::NoButton) sheet_->measure().hoverAt(drawingAt(event->position()), kReach / scale_);
 }
 
 void SheetView::hoverLeaveEvent(QHoverEvent*)
 {
-    if (sheet_) sheet_->hoverNothing();
+    if (!sheet_) return;
+    sheet_->measure().hoverNothing();
+    sheet_->edit().leave();
 }
 
 // The same rules as the 3D view's (PointerInputRouter.qml says why): a wheel zooms, two fingers
@@ -694,9 +860,26 @@ bool SheetView::event(QEvent* event)
 void SheetView::keyPressEvent(QKeyEvent* event)
 {
     const auto step = QPointF(width(), height()) * 0.1;
+    if (editing()) {
+        if (event->key() == Qt::Key_Escape) {
+            sheet_->edit().stepBack();
+            event->accept();
+            return;
+        }
+        if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
+            sheet_->edit().removeSelection();
+            event->accept();
+            return;
+        }
+        if (event->matches(QKeySequence::SelectAll)) {
+            sheet_->edit().selectAll();
+            event->accept();
+            return;
+        }
+    }
     switch (event->key()) {
     case Qt::Key_Escape:
-        if (sheet_) sheet_->clearMeasurement();
+        if (sheet_) sheet_->measure().clearPicks();
         break;
     case Qt::Key_F:
     case Qt::Key_Home: fit(); break;

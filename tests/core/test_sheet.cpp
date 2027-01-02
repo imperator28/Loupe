@@ -235,6 +235,20 @@ TEST_CASE("Snapping finds ends, middles, centres and crossings")
     CHECK(at({70, 30}).kind == SnapKind::None);
 }
 
+TEST_CASE("A click on a circle takes it, not a hatch line that ends on it")
+{
+    const auto scene = sceneOf(circle(0, 0, 10) + line(10, 0, 30, 20) + line(6, 8, 6, 30));
+    Shown shown;
+    shown.layers.assign(scene.document->layers.size(), 1);
+    const auto hit = pick(scene, shown, {10.05, 0.1}, 1);
+    REQUIRE(hit);
+    CHECK(targetOf(scene, *hit).kind == Target::Kind::Circle);
+    // Well along the line it is the line.
+    const auto other = pick(scene, shown, {20, 10.1}, 1);
+    REQUIRE(other);
+    CHECK(targetOf(scene, *other).kind == Target::Kind::Line);
+}
+
 TEST_CASE("What is hidden or taken out is neither drawn, picked nor measured")
 {
     const auto scene = sceneOf(line(0, 0, 100, 0, "CUT") + line(0, 50, 100, 50));

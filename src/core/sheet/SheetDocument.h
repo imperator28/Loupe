@@ -149,6 +149,9 @@ struct DimensionInfo final {
     std::string text; // as typed; empty or "<>" shows the measurement
     bool angular{false};
     std::uint32_t style{};
+    // What its text says for each unit drawn: 0.25 on a part drawn four times its size. 0 when
+    // it cannot be told.
+    double factor{};
 };
 
 struct Layer final {
@@ -199,20 +202,37 @@ struct Page final {
     std::uint32_t entityCount{};
     double paperWidth{}; // millimetres; 0 when the file does not say
     double paperHeight{};
+    // For an export that adds to it: its block record, and where in the file its entities end
+    // (0: with those of the ENTITIES section, marked as on a sheet when it is one).
+    std::uint64_t record{};
+    std::uint64_t insertAt{};
+    std::string layout; // the name its entities give, when they give one
+    // How many times its size what is on it is drawn, going by its dimensions, and the other
+    // scales some of them use.
+    double scale{1};
+    bool scaleFromDimensions{false};
+    std::vector<double> otherScales;
 };
 
 // Byte offsets in the file that an export edits around.
+struct TableMarks final {
+    std::uint64_t end{}; // before its ENDTAB; 0 when the file has no such table
+    std::uint64_t handle{};
+};
 struct FileMarks final {
-    std::uint64_t layerTableEnd{};  // before the LAYER table's ENDTAB
-    std::uint64_t blockRecordTableEnd{};
+    TableMarks layers;
+    TableMarks linetypes;
+    TableMarks textStyles;
+    TableMarks blockRecords;
+    // Layer 0 as the file has it, to make another like it.
+    std::uint64_t layerBegin{};
+    std::uint64_t layerEnd{};
     std::uint64_t blocksEnd{};      // before the BLOCKS section's ENDSEC
     std::uint64_t entitiesEnd{};    // before the ENTITIES section's ENDSEC
     std::uint64_t entitiesBegin{};
     std::uint64_t handSeedBegin{};
     std::uint64_t handSeedEnd{};
     std::uint64_t modelSpaceRecord{}; // the *Model_Space block record's handle
-    std::uint64_t layerTableHandle{};
-    std::uint64_t blockRecordTableHandle{};
 };
 
 struct Document final {

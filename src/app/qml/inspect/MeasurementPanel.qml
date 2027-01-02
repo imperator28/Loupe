@@ -29,8 +29,27 @@ Rectangle {
     color: embedded ? "transparent" : root.theme.surfaceRaised
     border.color: embedded ? "transparent" : root.theme.border
 
+    // On a drawing (SheetMeasure): flat shapes instead of faces and parts, and what is clicked
+    // taken for what it is unless a kind is asked for.
+    property bool flat: false
+    readonly property var flatModes: [
+        { key: "auto", label: qsTr("Whatever is clicked"), short: qsTr("Auto"), icon: "pointer", picks: 2,
+          hint: qsTr("Click a line, circle, arc or point for its size; click a second to measure between them; click inside a shape for its area.") },
+        { key: "point", label: qsTr("Point to point"), short: qsTr("Points"), icon: "measurePoints", picks: 2,
+          hint: qsTr("Between two points: ends, midpoints, circle centres, crossings, on a line, or anywhere.") },
+        { key: "edge", label: qsTr("Line or curve length"), short: qsTr("Edge"), icon: "measureEdge", picks: 1,
+          hint: qsTr("Along a line, arc or curve. Shift or %1-click more to add them up.").arg(root.modifierName) },
+        { key: "radius", label: qsTr("Radius / diameter"), short: qsTr("Radius"), icon: "measureRadius", picks: 1,
+          hint: qsTr("Of a circle or an arc.") },
+        { key: "angle", label: qsTr("Angle"), short: qsTr("Angle"), icon: "measureAngle", picks: 2,
+          hint: qsTr("From one straight line to another, on the side you click.") },
+        { key: "area", label: qsTr("Area"), short: qsTr("Area"), icon: "measureArea", picks: 1,
+          hint: qsTr("Of a closed shape, its holes taken out. Shift or %1-click more to add them up.").arg(root.modifierName) }
+    ]
+
     // Every mode the handoff names, in the controller's order. `picks` is how many it needs.
-    readonly property var modes: [
+    readonly property var modes: flat ? flatModes : solidModes
+    readonly property var solidModes: [
         { key: "point", label: qsTr("Point to point"), short: qsTr("Points"), icon: "measurePoints", picks: 2,
           hint: qsTr("Between two points. Snaps to vertices, circle centres and edges.") },
         { key: "edge", label: qsTr("Edge / curve length"), short: qsTr("Edge"), icon: "measureEdge", picks: 1,
@@ -49,7 +68,7 @@ Rectangle {
           hint: qsTr("The box around the selection, or around the whole model when nothing is selected.") }
     ]
     // As they sit in the picker: two picks along the top, one pick and whole parts below.
-    readonly property var order: ["point", "surface-distance", "angle", "radius", "edge", "area", "volume", "bounds"]
+    readonly property var order: flat ? ["auto", "point", "edge", "radius", "angle", "area"] : ["point", "surface-distance", "angle", "radius", "edge", "area", "volume", "bounds"]
     readonly property string modifierName: Qt.platform.os === "osx" ? "⌘" : "Ctrl"
     function modeFor(key) {
         for (const mode of modes) if (mode.key === key) return mode
@@ -61,7 +80,8 @@ Rectangle {
     readonly property int requiredPicks: taskController ? taskController.requiredPickCount : 0
     readonly property bool multiPick: taskController !== null && taskController.multiPick
     // A total shows a row per pick so far, and one asking for the first.
-    readonly property int slotCount: multiPick ? Math.max(1, picked.length) : requiredPicks
+    readonly property int slotCount: multiPick ? Math.max(1, picked.length)
+                                    : picked.length === 1 && picked[0].kind === "area" ? 1 : requiredPicks
     readonly property var pinned: taskController ? taskController.pinnedResults : []
     readonly property var picked: taskController ? taskController.pickedEntities : []
     readonly property bool hasResult: taskController !== null && taskController.resultText.length > 0
@@ -70,6 +90,11 @@ Rectangle {
     // What the next empty slot asks for.
     function slotPrompt(index) {
         const key = root.activeKey
+        if (key === "auto") return index === 0 ? qsTr("Line, circle, point or shape") : qsTr("Another, to measure between them")
+        if (root.flat && key === "angle") return index === 0 ? qsTr("First line") : qsTr("Second line")
+        if (root.flat && key === "edge") return qsTr("A line, arc or curve")
+        if (root.flat && key === "radius") return qsTr("A circle or arc")
+        if (root.flat && key === "area") return qsTr("Inside a closed shape")
         if (key === "point") return index === 0 ? qsTr("First point") : qsTr("Second point")
         if (key === "surface-distance") return index === 0 ? qsTr("First face") : qsTr("Second face")
         if (key === "angle") return index === 0 ? qsTr("Flat face or straight edge") : qsTr("Second face or edge")
@@ -164,7 +189,7 @@ Rectangle {
                 id: modeGrid
                 anchors.fill: parent
                 anchors.margins: 3
-                columns: 4
+                columns: root.flat ? 6 : 4
                 columnSpacing: 2
                 rowSpacing: 2
                 Repeater {
@@ -220,7 +245,7 @@ Rectangle {
             color: root.subduedForeground
             // What it is of now, and how to change that.
             text: {
-                const scope = root.taskController ? root.taskController.selectionScope : ""
+                const scope = root.taskController && root.taskController.selectionScope ? root.taskController.selectionScope : ""
                 const how = qsTr("Select parts or a sub-assembly to measure just them; Shift or %1-click adds.").arg(root.modifierName)
                 return scope.length > 0 ? qsTr("Of: %1. %2").arg(scope).arg(how) : how
             }
@@ -232,7 +257,7 @@ Rectangle {
                 required property int index
                 readonly property var entry: index < root.picked.length ? root.picked[index] : null
                 // The slot the next click fills: empty, and every slot before it filled.
-                readonly property bool next: !root.hasResult && index === root.picked.length
+                readonly property bool next: (!root.hasResult || root.activeKey === "auto") && index === root.picked.length
                 objectName: "measureSlot" + index
                 Layout.fillWidth: true
                 spacing: 10
@@ -379,6 +404,12 @@ Rectangle {
                     spacing: 6
                     Label {
                         objectName: "measureValue"
+                        // A text clicked on a drawing can be longer than a number.
+                        Layout.maximumWidth: resultContent.width
+                        Layout.fillWidth: !root.taskController || !root.taskController.resultUnit
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 6
+                        elide: Text.ElideRight
                         text: root.taskController ? root.taskController.resultText : ""
                         color: root.foreground
                         font.pixelSize: root.theme.fontTitle
@@ -394,7 +425,7 @@ Rectangle {
                     }
                 }
                 readonly property var details: root.taskController ? root.taskController.resultDetails : []
-                readonly property bool components: details.length >= 3 && String(details[details.length - 1].label) === "ΔZ"
+                readonly property bool components: details.some(function(entry) { return String(entry.label).startsWith("Δ") })
                 // Each related value on a row of its own: its name, then the value right-aligned.
                 Repeater {
                     id: detailRepeater
@@ -438,6 +469,21 @@ Rectangle {
                                 font.features: { "tnum": 1 }
                             }
                         }
+                    }
+                }
+                RowLayout {
+                    objectName: "measureWarning"
+                    Layout.fillWidth: true
+                    visible: warningLabel.text.length > 0
+                    spacing: 8
+                    ToolIcon { Layout.alignment: Qt.AlignTop; width: 16; height: 16; name: "alert"; color: root.theme.warning }
+                    Label {
+                        id: warningLabel
+                        Layout.fillWidth: true
+                        text: root.taskController && root.taskController.resultWarning !== undefined ? root.taskController.resultWarning : ""
+                        wrapMode: Text.WordWrap
+                        color: root.foreground
+                        font.pixelSize: root.theme.fontCaption
                     }
                 }
                 Label {

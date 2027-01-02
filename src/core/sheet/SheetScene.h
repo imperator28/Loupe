@@ -25,6 +25,7 @@ struct Item final {
     bool closed{false};
     std::int32_t view{-1};  // the viewport it is seen through, in Document::viewports
     bool annotation{false}; // a dimension, leader or text: never the edge of a shape
+    bool hatching{false};   // can be selected, but is no edge to measure or snap to
     Box box;
 };
 
@@ -37,6 +38,10 @@ struct Scene final {
     std::vector<Text> texts;
     std::vector<Fill> fills;
     Box box;
+    // How many times its size what is on the page is drawn, and what the model is that a sheet's
+    // views look at. Nothing that draws the scene reads these, so they can be changed.
+    double scale{1};
+    double modelScale{1};
     bool simplified{false}; // blocks within blocks past what can be drawn were left out
     std::vector<Box> entityBoxes; // by entity
 };
@@ -44,6 +49,10 @@ struct Scene final {
 [[nodiscard]] Scene buildScene(std::shared_ptr<const Document> document, std::size_t page);
 // The page the file was left at.
 [[nodiscard]] Scene buildScene(std::shared_ptr<const Document> document);
+// How many times its size something is drawn: on the page itself (view -1) or through a view.
+[[nodiscard]] double scaleIn(const Scene& scene, std::int32_t view);
+// The same at a place on the page, by the view that is there.
+[[nodiscard]] double scaleAt(const Scene& scene, Vec at);
 [[nodiscard]] Box primBox(const Scene& scene, const Prim& prim);
 // A curve's points close enough together that no gap to it exceeds `tolerance`.
 void flatten(const Scene& scene, const Prim& prim, double tolerance, std::vector<Vec>& out);
@@ -104,7 +113,7 @@ struct Hit final {
     Vec at; // on it, nearest the pointer
     double distance{};
 };
-[[nodiscard]] std::optional<Hit> pick(const Scene& scene, const Shown& shown, Vec at, double tolerance);
+[[nodiscard]] std::optional<Hit> pick(const Scene& scene, const Shown& shown, Vec at, double tolerance, bool hatching = false);
 // Entities wholly inside a box, or touching it.
 [[nodiscard]] std::vector<std::uint32_t> pickBox(const Scene& scene, const Shown& shown, const Box& box, bool touching);
 

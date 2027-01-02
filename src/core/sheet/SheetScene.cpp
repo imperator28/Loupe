@@ -96,6 +96,7 @@ private:
         item.closed = entity.closed;
         const auto wasAnnotation = annotation_;
         annotation_ = annotation_ || entity.type == "DIMENSION" || entity.type == "LEADER" || entity.type == "TABLE";
+        item.hatching = entity.type == "HATCH";
         item.annotation = annotation_ || entity.type == "TEXT" || entity.type == "MTEXT" || entity.type == "HATCH";
         for (auto i = entity.firstPrim; i < entity.firstPrim + entity.primCount; ++i) {
             const auto& source = d_.prims[i];
@@ -267,6 +268,8 @@ Scene buildScene(std::shared_ptr<const Document> document, const std::size_t pag
     Scene scene;
     scene.document = document;
     scene.page = page;
+    scene.scale = document->pages[page].scale;
+    if (document->pages.front().model) scene.modelScale = document->pages.front().scale;
     Builder(scene, *document).run();
     return scene;
 }
@@ -521,13 +524,22 @@ bool seenAt(const Scene& scene, const Item& item, Vec at)
     return item.view < 0 || scene.document->viewports[static_cast<std::size_t>(item.view)].window.contains(at);
 }
 
-double scaleOf(const Scene& scene, std::uint32_t item)
-{
-    const auto view = item < scene.items.size() ? scene.items[item].view : -1;
-    return view < 0 ? 1 : scene.document->viewports[static_cast<std::size_t>(view)].scale;
-}
+double scaleOf(const Scene& scene, std::uint32_t item) { return scaleIn(scene, item < scene.items.size() ? scene.items[item].view : -1); }
 
 } // namespace
+
+double scaleIn(const Scene& scene, const std::int32_t view)
+{
+    return view < 0 ? scene.scale : scene.document->viewports[static_cast<std::size_t>(view)].scale * scene.modelScale;
+}
+
+double scaleAt(const Scene& scene, const Vec at)
+{
+    std::int32_t view = -1;
+    for (const auto& item : scene.items)
+        if (item.view >= 0 && item.view != view && scene.document->viewports[static_cast<std::size_t>(item.view)].window.contains(at)) view = item.view;
+    return scaleIn(scene, view);
+}
 
 Mesh buildMesh(const Scene& scene, const Shown& shown, const MeshOptions& options)
 {
@@ -735,14 +747,15 @@ Vec nearestOn(const Scene& scene, const Prim& prim, Vec at)
     return point((low + high) / 2);
 }
 
-std::optional<Hit> pick(const Scene& scene, const Shown& shown, Vec at, double tolerance)
+std::optional<Hit> pick(const Scene& scene, const Shown& shown, Vec at, double tolerance, bool hatching)
 {
     std::optional<Hit> best;
+    double bestScore = 0;
     std::optional<Hit> under; // a fill: taken only where there is nothing on it
     const Box near{at.x - tolerance, at.y - tolerance, at.x + tolerance, at.y + tolerance};
     for (std::size_t i = 0; i < scene.items.size(); ++i) {
         const auto& item = scene.items[i];
-        if (!item.box.intersects(near) || !shown.has(item) || !seenAt(scene, item, at)) continue;
+        if ((item.hatching && !hatching) || !item.box.intersects(near) || !shown.has(item) || !seenAt(scene, item, at)) continue;
         for (auto p = item.first; p < item.first + item.count; ++p) {
             const auto& prim = scene.prims[p];
             if (prim.kind == Prim::Kind::Fill) {
@@ -753,14 +766,22 @@ std::optional<Hit> pick(const Scene& scene, const Shown& shown, Vec at, double t
             }
             if (prim.kind == Prim::Kind::Text) {
                 const auto box = primBox(scene, prim);
-                if (at.x >= box.minX && at.x <= box.maxX && at.y >= box.minY && at.y <= box.maxY && (!best || best->distance > tolerance * 0.6))
+                if (at.x >= box.minX && at.x <= box.maxX && at.y >= box.minY && at.y <= box.maxY && (!best || bestScore > tolerance * 0.6)) {
                     best = Hit{static_cast<std::uint32_t>(i), p, at, tolerance * 0.6};
+                    bestScore = tolerance * 0.6;
+                }
                 continue;
             }
             if (!primBox(scene, prim).intersects(near)) continue;
             const auto on = nearestOn(scene, prim, at);
             const auto distance = std::max(0.0, length(on - at) - item.width / 2);
-            if (distance <= tolerance && (!best || distance <= best->distance)) best = Hit{static_cast<std::uint32_t>(i), p, on, distance};
+            // Hatching and leaders end on a circle; who clicks there means the circle.
+            const auto whole = prim.kind == Prim::Kind::Arc && std::abs(prim.sweep) >= 2 * kPi - 1e-9;
+            const auto score = distance - (whole ? tolerance * 0.3 : 0);
+            if (distance <= tolerance && (!best || score <= bestScore)) {
+                best = Hit{static_cast<std::uint32_t>(i), p, on, distance};
+                bestScore = score;
+            }
         }
     }
     return best ? best : under;
@@ -877,7 +898,7 @@ Snap snap(const Scene& scene, const Shown& shown, Vec at, double tolerance, bool
     const Box window{at.x - tolerance, at.y - tolerance, at.x + tolerance, at.y + tolerance};
     for (std::size_t i = 0; i < scene.items.size(); ++i) {
         const auto& item = scene.items[i];
-        if (!item.box.intersects(window) || !shown.has(item) || !seenAt(scene, item, at)) continue;
+        if (item.hatching || !item.box.intersects(window) || !shown.has(item) || !seenAt(scene, item, at)) continue;
         for (auto p = item.first; p < item.first + item.count; ++p) {
             const auto& prim = scene.prims[p];
             if (prim.kind == Prim::Kind::Point) offer(SnapKind::End, prim.a, 1, i, p);

@@ -288,6 +288,12 @@ Item {
             t: ""
         },
         // Measure modes. Two picks, then one, then the whole part.
+        // An arrow pointer: take what is clicked.
+        "pointer": {
+            s: "M5 3 L15.5 10.2 L10.8 11.2 L13.4 16.2 L11.2 17.3 L8.7 12.3 L5.4 15.6 Z",
+            f: "",
+            t: ""
+        },
         "measurePoints": {
             s: "M5.6 14.4 L14.4 5.6",
             f: "M4 14.2 A1.8 1.8 0 1 0 4.01 14.2 Z M16 2.2 A1.8 1.8 0 1 0 16.01 2.2 Z",
@@ -391,6 +397,20 @@ Item {
             f: "M8 13.4 A1.6 1.6 0 1 0 8.01 13.4 Z",
             t: ""
         },
+        // Editing a drawing: lines and marks as they come out.
+        "toolbarEdit": { b: 24, s: "M4 20 L5 15.8 L16.2 4.6 A2 2 0 0 1 19 4.6 L19.4 5 A2 2 0 0 1 19.4 7.8 L8.2 19 Z M14.2 6.6 L17.4 9.8", f: "", t: "" },
+        "editSelect": { b: 24, s: "M5 3.5 L19 10.5 L12.6 12.6 L10.2 19 Z", f: "", t: "" },
+        "editDimension": { b: 24, s: "M4 5 V19 M20 5 V19 M5 12 H19 M8 9 L5 12 L8 15 M16 9 L19 12 L16 15", f: "", t: "" },
+        "editText": { b: 24, s: "M5 7 V5 H19 V7 M12 5 V19 M9 19 H15", f: "", t: "" },
+        "editArrow": { b: 24, s: "M19 5 L5.5 18.5 M5 12 V19 H12", f: "", t: "" },
+        "editLine": { b: 24, s: "M5 19 L19 5", f: "M5 17.2 A1.8 1.8 0 1 0 5.01 17.2 Z M19 3.2 A1.8 1.8 0 1 0 19.01 3.2 Z", t: "" },
+        "editRectangle": { b: 24, s: "M4 6 H20 V18 H4 Z", f: "", t: "" },
+        "editCircle": { b: 24, s: "M12 4 A8 8 0 1 0 12.01 4 Z", f: "", t: "" },
+        "editUndo": { b: 24, s: "M8 5 L4 9 L8 13 M4 9 H14.5 A5 5 0 0 1 14.5 19 H9", f: "", t: "" },
+        "editRedo": { b: 24, s: "M16 5 L20 9 L16 13 M20 9 H9.5 A5 5 0 0 0 9.5 19 H15", f: "", t: "" },
+        "editRemove": { b: 24, s: "M4 7 H20 M9 7 V4.5 H15 V7 M6.5 7 L7.5 20 H16.5 L17.5 7 M10.3 11 V16 M13.7 11 V16", f: "", t: "" },
+        "editOriginal": { b: 24, s: "M7 3.5 H14 L18 7.5 V20.5 H7 Z M14 3.5 V7.5 H18", f: "", t: "" },
+        "editDone": { b: 24, s: "M5 12.5 L10 17.5 L19.5 7", f: "", t: "" },
         "capture": {
             s: "M3 7.5 H6.2 L7.7 5.5 H12.3 L13.8 7.5 H17 V15.5 H3 Z",
             f: "",

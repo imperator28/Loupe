@@ -1,12 +1,17 @@
 #include "app/sheet/SheetController.h"
 
 #include "app/sheet/DwgConverter.h"
+#include "app/sheet/SheetExport.h"
 
+#include <QClipboard>
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QGuiApplication>
+#include <QJsonArray>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
@@ -26,7 +31,7 @@ struct Unit final {
 };
 constexpr std::array<Unit, 6> kUnits{{{"mm", 1}, {"cm", 10}, {"m", 1000}, {"in", 25.4}, {"ft", 304.8}, {"µm", 0.001}}};
 
-std::shared_ptr<const PageScene> scenePage(const std::shared_ptr<const Document>& document, const int page)
+std::shared_ptr<PageScene> scenePage(const std::shared_ptr<const Document>& document, const int page)
 {
     auto result = std::make_shared<PageScene>();
     result->scene = buildScene(document, static_cast<std::size_t>(page));
@@ -133,7 +138,7 @@ void SheetLayers::refresh()
 {
     if (!rows_.empty()) emit dataChanged(index(0), index(count() - 1), {ShownRole});
     emit changed();
-    owner_.clearMeasurement();
+    owner_.measure_.clearPicks();
     emit owner_.shownChanged();
 }
 
@@ -159,13 +164,19 @@ struct SheetController::Loaded final {
     QString error;
     bool dwg{false};
     std::shared_ptr<const Document> document;
-    std::shared_ptr<const PageScene> scene;
+    std::shared_ptr<PageScene> scene;
     int page{};
 };
 
 SheetController::SheetController(QObject* parent)
     : QObject(parent)
 {
+    measure_.setWords([this](const Text& text) { return plainText(*document_, text); });
+    connect(&edit_, &SheetEdit::removedChanged, this, [this] {
+        measure_.clearPicks();
+        emit shownChanged();
+    });
+    connect(&edit_, &SheetEdit::changed, this, &SheetController::editsChanged);
 }
 
 SheetController::~SheetController()
@@ -190,19 +201,19 @@ void SheetController::close()
     shown_ = {};
     typedOver_.clear();
     page_ = 0;
-    marks_ = {};
-    words_.clear();
-    result_.clear();
+    measure_.forgetAll();
+    edit_.forgetAll();
+    scales_.clear();
     layers_.reset();
     if (std::exchange(loading_, false)) emit loadingChanged();
     emit pagesChanged();
     emit pageChanged();
-    emit resultChanged();
 }
 
 void SheetController::open(const QString& path)
 {
     close();
+    path_ = path;
     loading_ = true;
     emit loadingChanged();
     cancelled_ = std::make_shared<std::atomic_bool>(false);
@@ -270,12 +281,20 @@ void SheetController::finished(const std::shared_ptr<Loaded>& loaded)
             unitKnown_ = true;
         }
     millimetres_ = unitKnown_ ? factor : unit_ == QStringLiteral("in") ? 25.4 : 1;
+    measure_.setUnit(unit_, millimetres_, unitKnown_);
+    setDecimals();
+    const auto edits = std::exchange(pendingEdits_, {});
+    const auto scales = edits.value(QStringLiteral("scales")).toObject();
+    for (auto it = scales.begin(); it != scales.end(); ++it)
+        if (it.value().toDouble() > 0) scales_[it.key().toInt()] = it.value().toDouble();
+    edit_.fromJson(edits, *document_);
     const auto state = std::exchange(pendingState_, {});
     const auto hidden = state.value(QStringLiteral("hidden")).toStringList();
     if (state.contains(QStringLiteral("hidden")))
         for (std::size_t i = 0; i < document_->layers.size(); ++i) shown_.layers[i] = !hidden.contains(QString::fromStdString(document_->layers[i].name));
     if (const auto view = state.value(QStringLiteral("view")).toList(); view.size() == 3)
         views_[loaded->page] = {{view[0].toDouble(), view[1].toDouble()}, view[2].toDouble()};
+    measure_.restoreState(state.value(QStringLiteral("pins")).toList());
     emit loadingChanged();
     emit pagesChanged();
     emit unitChanged();
@@ -290,7 +309,8 @@ QVariantMap SheetController::state() const
     for (std::size_t i = 0; i < document_->layers.size(); ++i)
         if (!shown_.layers[i]) hidden += QString::fromStdString(document_->layers[i].name);
     const auto at = view();
-    return {{QStringLiteral("page"), page_}, {QStringLiteral("hidden"), hidden}, {QStringLiteral("view"), QVariantList{at.centre.x, at.centre.y, at.scale}}};
+    return {{QStringLiteral("page"), page_}, {QStringLiteral("hidden"), hidden}, {QStringLiteral("view"), QVariantList{at.centre.x, at.centre.y, at.scale}},
+            {QStringLiteral("pins"), measure_.state()}};
 }
 
 void SheetController::restoreState(const QVariantMap& state) { pendingState_ = state; }
@@ -319,11 +339,12 @@ void SheetController::setPage(const int page)
     usePage(page, scene);
 }
 
-void SheetController::usePage(const int page, std::shared_ptr<const PageScene> scene)
+void SheetController::usePage(const int page, std::shared_ptr<PageScene> scene)
 {
     page_ = page;
-    current_ = std::move(scene);
-    scenes_[page] = current_;
+    current_ = scene;
+    scenes_[page] = std::move(scene);
+    applyScales();
     typedOver_.clear();
     nextTypedOver_ = 0;
     const auto& shownPage = document_->pages[static_cast<std::size_t>(page)];
@@ -332,7 +353,9 @@ void SheetController::usePage(const int page, std::shared_ptr<const PageScene> s
         if (dimension >= 0 && typedOver(*document_, document_->dimensions[static_cast<std::size_t>(dimension)])) typedOver_.push_back(i);
     }
     layers_.reset();
-    clearMeasurement();
+    edit_.setPage({current_, &current_->scene}, &shown_);
+    measure_.setPage({current_, &current_->scene}, &shown_);
+    emit scaleChanged();
     emit pageChanged();
 }
 
@@ -380,152 +403,186 @@ void SheetController::setUnit(const QString& unit)
         unit_ = unit;
         millimetres_ = known.millimetres;
         unitKnown_ = true;
-        updateResult();
+        measure_.setUnit(unit_, millimetres_, unitKnown_);
+        setDecimals();
         emit unitChanged();
         emit unitChosen(unit);
     }
 }
 
-// --- measuring --------------------------------------------------------------------------------
+// --- scale ------------------------------------------------------------------------------------
 
-std::optional<Target> SheetController::targetAt(const Vec at, const double tolerance, SnapKind& snapped) const
+double SheetController::scale() const { return current_ ? current_->scene.scale : 1; }
+
+void SheetController::applyScales()
 {
-    snapped = SnapKind::None;
-    if (!current_) return std::nullopt;
-    const auto& scene = current_->scene;
-    // A point wins close by; the middle of a line only very close, or the line could not be had.
-    const auto point = snap(scene, shown_, at, tolerance, false);
-    const auto reach = point.kind == SnapKind::Middle ? tolerance * 0.5 : tolerance;
-    if (point.kind != SnapKind::None && length(point.at - at) <= reach) {
-        snapped = point.kind;
-        const auto view = scene.items[point.item].view;
-        return targetOf(point.at, view < 0 ? 1 : document_->viewports[static_cast<std::size_t>(view)].scale);
+    const auto of = [this](const std::size_t page) {
+        const auto it = scales_.find(static_cast<int>(page));
+        return it == scales_.end() ? document_->pages[page].scale : it->second;
+    };
+    for (auto& [page, scene] : scenes_) {
+        if (!scene) continue;
+        scene->scene.scale = of(static_cast<std::size_t>(page));
+        if (document_->pages.front().model) scene->scene.modelScale = of(0);
     }
-    const auto hit = pick(scene, shown_, at, tolerance);
-    if (!hit) return std::nullopt;
-    const auto target = targetOf(scene, *hit);
-    return target.kind == Target::Kind::None ? std::nullopt : std::optional(target);
 }
 
-void SheetController::hoverAt(const Vec at, const double tolerance)
+void SheetController::setScale(const double scale)
 {
-    marks_.hover = targetAt(at, tolerance, marks_.snap);
-    emit marksChanged();
+    if (!current_ || !(scale > 1e-7) || scale > 1e7 || std::abs(scale - this->scale()) <= 1e-12 * scale) return;
+    const auto before = this->scale();
+    if (std::abs(scale - document_->pages[static_cast<std::size_t>(page_)].scale) <= 1e-9 * scale) scales_.erase(page_);
+    else scales_[page_] = scale;
+    applyScales();
+    edit_.rescale(before, scale);
+    measure_.remeasure();
+    emit scaleChanged();
+    emit editsChanged();
 }
 
-void SheetController::hoverNothing()
+QString SheetController::scaleNote() const
 {
-    if (!marks_.hover) return;
-    marks_.hover.reset();
-    marks_.snap = SnapKind::None;
-    emit marksChanged();
+    if (!current_) return {};
+    const auto& page = document_->pages[static_cast<std::size_t>(page_)];
+    if (scales_.contains(page_) || !page.scaleFromDimensions) return {};
+    if (!page.otherScales.empty()) return tr("Some dimensions here use another scale. Check a size you know.");
+    return std::abs(page.scale - 1) > 1e-9 ? tr("From the drawing's dimensions.") : QString();
 }
 
-void SheetController::clickAt(const Vec at, const double tolerance)
+void SheetController::setScaleFromLength(const double length)
+{
+    const auto& outcome = measure_.outcome();
+    const auto now = outcome.value.number.toDouble();
+    if (!current_ || !outcome.valid || !(length > 0) || !(now > 0)) return;
+    // Measured twice as long as it is: drawn twice as large as was thought.
+    auto scale = this->scale() * now / length;
+    // A length read off a drawing is rounded; the scale meant is a whole one.
+    for (const auto whole : {std::round(scale), 1 / std::max(1.0, std::round(1 / scale))})
+        if (whole > 0 && std::abs(scale - whole) < 2e-3 * whole) scale = whole;
+    setScale(scale);
+}
+
+void SheetController::setDecimals() { edit_.setDecimals(unit_ == QStringLiteral("in") || unit_ == QStringLiteral("m") || unit_ == QStringLiteral("ft") ? 3 : 2); }
+
+// --- kept with the file, and other files --------------------------------------------------------
+
+QJsonObject SheetController::edits() const
+{
+    if (!document_) return {};
+    auto result = edit_.toJson(*document_);
+    if (!scales_.empty()) {
+        QJsonObject scales;
+        for (const auto& [page, scale] : scales_) scales[QString::number(page)] = scale;
+        result[QStringLiteral("scales")] = scales;
+    }
+    return result;
+}
+
+SheetPrint SheetController::print(const int page, const std::shared_ptr<const PageScene>& scene) const
+{
+    SheetPrint print;
+    print.page = scene;
+    print.shown = shown_;
+    print.shown.removed = edit_.showOriginal() ? std::vector<char>{} : edit_.removedFlags();
+    print.style = edit_.style();
+    if (!edit_.showOriginal())
+        for (const auto& note : edit_.notes())
+            if (note.page == static_cast<std::uint32_t>(page)) print.notes.push_back(note);
+    return print;
+}
+
+QUrl SheetController::suggestedFile(const QString& suffix) const
+{
+    const QFileInfo source(path_);
+    const auto name = suffix == QStringLiteral("dxf") || edit_.edited() ? tr("%1 edited").arg(source.completeBaseName()) : source.completeBaseName();
+    return QUrl::fromLocalFile(source.absolutePath() + QLatin1Char('/') + name + QLatin1Char('.') + suffix);
+}
+
+void SheetController::run(const QUrl& to, std::function<QString()> work)
+{
+    if (exporting_) return;
+    const auto target = to.toLocalFile();
+    // The file that was opened stays as it is.
+    if (QFileInfo(target).exists() && QFileInfo(target).canonicalFilePath() == QFileInfo(path_).canonicalFilePath()) {
+        emit exported(false, tr("That is the file that is open, which Loupe does not change. Choose another name."), to);
+        return;
+    }
+    exporting_ = true;
+    emit exportingChanged();
+    auto* watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, to, target] {
+        watcher->deleteLater();
+        exporting_ = false;
+        emit exportingChanged();
+        const auto error = watcher->result();
+        emit exported(error.isEmpty(), error.isEmpty() ? tr("Saved %1").arg(QFileInfo(target).fileName()) : error, to);
+    });
+    watcher->setFuture(QtConcurrent::run(std::move(work)));
+}
+
+void SheetController::exportDxf(const QUrl& to)
+{
+    if (!document_) return;
+    edit_.settleTyping();
+    run(to, [document = document_, removed = edit_.removedFlags(), notes = edit_.notes(), style = edit_.style(), path = to.toLocalFile()]() -> QString {
+        const auto bytes = writeDxf(*document, removed, notes, style);
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes.data(), static_cast<qint64>(bytes.size())) != static_cast<qint64>(bytes.size()) || !file.commit())
+            return tr("The file could not be written: %1").arg(file.errorString());
+        return {};
+    });
+}
+
+void SheetController::exportPdf(const QUrl& to, const bool allPages, const QString& paper)
 {
     if (!current_) return;
-    SnapKind snapped{};
-    const auto target = targetAt(at, tolerance, snapped);
-    marks_.region = {};
-    words_.clear();
-    if (target) {
-        if (marks_.picks.size() >= 2) marks_.picks.clear();
-        // The same one again lets go of it.
-        const auto again = !marks_.picks.empty() && marks_.picks.back().kind == target->kind
-            && (target->kind == Target::Kind::Point ? length(marks_.picks.back().at - target->at) <= tolerance * 1e-3 : marks_.picks.back().prim == target->prim);
-        if (again) marks_.picks.pop_back();
-        else marks_.picks.push_back(*target);
-    } else {
-        marks_.picks.clear();
-        const auto hit = pick(current_->scene, shown_, at, tolerance);
-        const auto& scene = current_->scene;
-        if (hit && scene.prims[hit->prim].kind == Prim::Kind::Text) words_ = plainText(*document_, scene.texts[scene.prims[hit->prim].index]);
-        else marks_.region = regionAt(scene, shown_, at);
+    edit_.settleTyping();
+    std::vector<std::pair<int, SheetPrint>> wanted;
+    for (int page = 0; page < static_cast<int>(document_->pages.size()); ++page) {
+        if (!allPages && page != page_) continue;
+        const auto it = scenes_.find(page);
+        wanted.emplace_back(page, print(page, it == scenes_.end() ? nullptr : it->second));
     }
-    updateResult();
-}
-
-void SheetController::clearMeasurement()
-{
-    marks_ = {};
-    words_.clear();
-    updateResult();
-}
-
-QString SheetController::formatted(const Value& value) const
-{
-    // Exact to a micrometre, without zeros that say nothing.
-    const auto number = [](const double amount, const int places) {
-        auto text = QLocale::c().toString(amount, 'f', places);
-        text.remove(QLatin1Char(','));
-        while (text.contains(QLatin1Char('.')) && (text.endsWith(QLatin1Char('0')) || text.endsWith(QLatin1Char('.')))) {
-            const auto point = text.endsWith(QLatin1Char('.'));
-            text.chop(1);
-            if (point) break;
+    run(to, [document = document_, wanted = std::move(wanted), paper, unit = millimetres_, path = to.toLocalFile(), title = QFileInfo(path_).completeBaseName()]() -> QString {
+        std::vector<SheetPrint> pages;
+        for (const auto& [number, print] : wanted) {
+            pages.push_back(print);
+            if (!pages.back().page) pages.back().page = scenePage(document, number);
         }
-        return text == QStringLiteral("-0") ? QStringLiteral("0") : text;
-    };
-    const auto inches = unit_ == QStringLiteral("in") || unit_ == QStringLiteral("ft");
-    const auto length = inches ? millimetres_ / 25.4 : millimetres_;
-    const auto name = inches ? QStringLiteral("in") : QStringLiteral("mm");
-    switch (value.quantity) {
-    case Quantity::Angle: return number(value.value * 180 / std::numbers::pi, 3) + QStringLiteral("°");
-    case Quantity::Area: return number(value.value * length * length, inches ? 4 : 2) + QLatin1Char(' ') + name + QStringLiteral("²");
-    case Quantity::Length: break;
-    }
-    return number(value.value * length, inches ? 4 : 3) + QLatin1Char(' ') + name;
+        return writePdf(path, pages, paper, unit, title);
+    });
 }
 
-void SheetController::updateResult()
+void SheetController::capturePicture(const QUrl& to, const double x, const double y, const double width, const double height, const double viewPixels, const QString& lines)
 {
-    static const QHash<QByteArrayView, const char*> names{
-        {"Length", QT_TR_NOOP("Length")}, {"Diameter", QT_TR_NOOP("Diameter")}, {"Radius", QT_TR_NOOP("Radius")}, {"Distance", QT_TR_NOOP("Distance")},
-        {"Angle", QT_TR_NOOP("Angle")}, {"Other side", QT_TR_NOOP("Other side")}, {"Centre to centre", QT_TR_NOOP("Centre to centre")},
-        {"Wall", QT_TR_NOOP("Wall")}, {"Gap", QT_TR_NOOP("Gap")}, {"Area", QT_TR_NOOP("Area")}, {"Perimeter", QT_TR_NOOP("Perimeter")},
-        {"Circumference", QT_TR_NOOP("Circumference")}, {"Angle to X", QT_TR_NOOP("Angle to X")}, {"Arc angle", QT_TR_NOOP("Arc angle")},
-        {"Arc length", QT_TR_NOOP("Arc length")}, {"Centre to line", QT_TR_NOOP("Centre to line")}, {"Whole length", QT_TR_NOOP("Whole length")},
-        {"Whole perimeter", QT_TR_NOOP("Whole perimeter")}};
-    const auto nameOf = [&](const std::string_view label) {
-        const auto key = QByteArrayView(label.data(), static_cast<qsizetype>(label.size()));
-        const auto it = names.constFind(key);
-        return it == names.cend() ? QString::fromUtf8(key) : tr(*it);
-    };
-    marks_.measurement = {};
-    result_.clear();
-    if (marks_.picks.size() == 1) marks_.measurement = measure(current_->scene, marks_.picks.front());
-    if (marks_.picks.size() == 2) marks_.measurement = measure(marks_.picks[0], marks_.picks[1]);
-    const auto& m = marks_.measurement;
-    const auto& region = marks_.region;
-    QVariantList details;
-    const auto detail = [&](const QString& label, const QString& value) {
-        details.append(QVariantMap{{QStringLiteral("label"), label}, {QStringLiteral("value"), value}});
-    };
-    if (m.valid) {
-        for (const auto& value : m.details) detail(nameOf(value.label), formatted(value));
-        result_ = {{QStringLiteral("title"), nameOf(m.main.label)}, {QStringLiteral("value"), formatted(m.main)}};
-        if (m.onSheet) result_[QStringLiteral("warning")] = tr("Between views of different scales, so this is the distance on the sheet.");
-        else if (marks_.picks.size() == 1) result_[QStringLiteral("hint")] = tr("Click another to measure between them.");
-    } else if (!marks_.picks.empty()) {
-        result_ = {{QStringLiteral("title"), marks_.picks.size() == 1 ? tr("Point") : tr("Nothing to measure between these")}, {QStringLiteral("value"), QString()}};
-        if (marks_.picks.size() == 1) result_[QStringLiteral("hint")] = tr("Click another point, line or circle to measure to it.");
-    } else if (region.closed) {
-        result_ = {{QStringLiteral("title"), tr("Area")}, {QStringLiteral("value"), formatted({"Area", Quantity::Area, region.area})}};
-        detail(tr("Perimeter"), formatted({"Perimeter", Quantity::Length, region.perimeter}));
-        if (region.holes > 0) detail(tr("Holes taken out"), QString::number(region.holes));
-    } else if (!region.gaps.empty()) {
-        result_ = {{QStringLiteral("title"), tr("Not a closed shape")}, {QStringLiteral("value"), QString()}};
-        auto widest = 0.0;
-        for (const auto& [from, to] : region.gaps) widest = std::max(widest, length(to - from));
-        detail(tr("Gaps"), QString::number(region.gaps.size()));
-        detail(tr("Widest gap"), formatted({"Gap", Quantity::Length, widest / region.scale}));
-    } else if (!words_.isEmpty()) {
-        result_ = {{QStringLiteral("title"), tr("Text")}, {QStringLiteral("value"), words_}};
+    if (!current_) return;
+    edit_.settleTyping();
+    const auto shown = print(page_, current_);
+    Box region;
+    if (width > 0 && height > 0) {
+        region.add(Vec{x, y});
+        region.add(Vec{x + width, y + height});
+    } else {
+        region = contentsOf(shown);
+        // Nothing at its edge is cut in half.
+        if (region.valid()) region = region.grown(std::max(region.width(), region.height()) * 0.01);
     }
-    if (!result_.isEmpty() && !unitKnown_ && !result_.value(QStringLiteral("value")).toString().isEmpty() && words_.isEmpty())
-        result_[QStringLiteral("warning")] = tr("The file does not say its unit: %1 is assumed.").arg(unit_);
-    if (!details.isEmpty()) result_[QStringLiteral("details")] = details;
-    emit resultChanged();
-    emit marksChanged();
+    constexpr int kLongest = 3200;
+    const auto image = capture(shown, region, kLongest, kLongest / std::clamp(viewPixels, 400.0, 4000.0), lines);
+    if (image.isNull()) {
+        emit exported(false, tr("There is nothing to capture on this page."), to);
+        return;
+    }
+    if (to.isEmpty()) {
+        QGuiApplication::clipboard()->setImage(image);
+        emit exported(true, tr("Copied %1 × %2 pixels").arg(image.width()).arg(image.height()), to);
+        return;
+    }
+    run(to, [image, path = to.toLocalFile()]() -> QString {
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || !image.save(&file, "PNG") || !file.commit()) return tr("The file could not be written: %1").arg(file.errorString());
+        return {};
+    });
 }
 
 } // namespace loupe::app::sheet

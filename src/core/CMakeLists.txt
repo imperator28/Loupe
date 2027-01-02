@@ -69,8 +69,11 @@ loupe_enable_warnings(loupe-core)
 # Opened 2D drawings. Needs neither Qt nor OpenCASCADE, so opening one waits for neither.
 add_library(loupe-sheet STATIC
     sheet/DxfReader.cpp
+    sheet/DxfWriter.cpp
     sheet/SheetDocument.cpp
     sheet/SheetDocument.h
+    sheet/SheetNotes.cpp
+    sheet/SheetNotes.h
     sheet/SheetRegion.cpp
     sheet/SheetScene.cpp
     sheet/SheetScene.h

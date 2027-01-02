@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/sheet/SheetNotes.h"
 #include "core/sheet/SheetScene.h"
 
 #include <QFont>
@@ -25,5 +26,12 @@ inline constexpr int kPiecePixels = 48;
 [[nodiscard]] std::vector<TextPiece> layOut(const loupe::sheet::Document& document, const loupe::sheet::Text& text);
 // The same words without any formatting, one line per line.
 [[nodiscard]] QString plainText(const loupe::sheet::Document& document, const loupe::sheet::Text& text);
+
+// The words added to a drawing are in the interface's font. How wide a line of them is for each
+// unit of its capitals' height, and one of them as it is drawn.
+// Font size, for each unit of its capitals' height.
+[[nodiscard]] double noteEm();
+[[nodiscard]] double noteWidth(const std::string& text);
+[[nodiscard]] TextPiece notePiece(const loupe::sheet::NoteLabel& label);
 
 } // namespace loupe::app::sheet

@@ -45,6 +45,8 @@ private slots:
     void comesBackAsItWasLeftAfterARestart();
     void aDrawingOpensPageByPageAndComesBackAsItWas_data();
     void aDrawingOpensPageByPageAndComesBackAsItWas();
+    void whatIsPickedInADrawingIsMeasuredAsInAModel();
+    void aDrawingIsEditedKeptAndExported();
     void aDrawingThatCannotBeReadSaysWhy();
     void exportsTheAssemblyWithoutItsHiddenParts();
     void treeRowsReportHiddenAndPartlyHidden();
@@ -688,6 +690,225 @@ void ApplicationControllerTest::comesBackAsItWasLeftAfterARestart()
     }
 }
 
+namespace {
+using Spot = loupe::sheet::Vec;
+void clickIn(loupe::app::sheet::SheetEdit& edit, const Spot at, const bool shift = false, const bool twice = false)
+{
+    edit.move({at, 2, shift, false}, false);
+    edit.press({at, 2, shift, twice});
+    edit.release({at, 2, shift, false});
+}
+void dragIn(loupe::app::sheet::SheetEdit& edit, const Spot from, const Spot to, const bool shift = false)
+{
+    edit.press({from, 2, shift, false});
+    edit.move({to, 2, shift, false}, true);
+    edit.release({to, 2, shift, false});
+}
+} // namespace
+
+void ApplicationControllerTest::whatIsPickedInADrawingIsMeasuredAsInAModel()
+{
+    loupe::app::sheet::SheetController sheet;
+    sheet.open(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf"));
+    QTRY_VERIFY_WITH_TIMEOUT(sheet.ready(), 5000);
+    sheet.setPage(0);
+    sheet.setScale(1);
+    auto& measure = sheet.measure();
+    const auto number = [&] { return measure.property("resultText").toString().toDouble(); };
+    const auto near = [](const double a, const double b) { return std::abs(a - b) < 1e-3; };
+
+    // Points: a corner, a circle's centre, anywhere on a line, and anywhere at all.
+    measure.setModeName(QStringLiteral("point"));
+    measure.hoverAt({60.5, 60.5}, 2);
+    QCOMPARE(measure.property("hover").toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("centre"));
+    measure.clickAt({60.5, 60.5}, 2, false);
+    measure.clickAt({0.4, 0.3}, 2, false);
+    QVERIFY2(near(number(), std::hypot(60, 60)), qPrintable(measure.valueText()));
+    measure.clearPicks();
+    measure.clickAt({0, 0}, 2, false);
+    measure.clickAt({33, 91}, 0.5, false);
+    QVERIFY2(near(number(), std::hypot(33, 91)), qPrintable(measure.valueText()));
+
+    // A radius only of something round, and it says why.
+    measure.clearPicks();
+    measure.setModeName(QStringLiteral("radius"));
+    measure.clickAt({40, 0}, 1, false);
+    QVERIFY(!measure.property("refusal").toString().isEmpty());
+    QVERIFY(measure.valueText().isEmpty());
+    measure.clickAt({60 + 25 * 0.6, 60 + 25 * 0.8}, 1, false);
+    QVERIFY2(near(number(), 50), qPrintable(measure.valueText())); // a whole circle: its diameter first
+
+    // Edges add up.
+    measure.clearPicks();
+    measure.setModeName(QStringLiteral("edge"));
+    measure.clickAt({40, 0}, 1, false);
+    const auto one = number();
+    measure.clickAt({60 + 25 * 0.6, 60 + 25 * 0.8}, 1, true);
+    QVERIFY2(near(number() - one, 50 * std::numbers::pi), qPrintable(measure.valueText()));
+
+    // Kept ones follow the scale, and the one from a known length is exact.
+    measure.pinResult();
+    measure.clearPicks();
+    measure.setModeName(QStringLiteral("auto"));
+    measure.clickAt({60 + 25 * 0.6, 60 + 25 * 0.8}, 1, false);
+    QVERIFY2(near(number(), 50), qPrintable(measure.valueText()));
+    sheet.setScaleFromLength(12.5);
+    QCOMPARE(sheet.scale(), 4.0);
+    QVERIFY2(near(number(), 12.5), qPrintable(measure.valueText()));
+    const auto pins = measure.property("pinnedResults").toList();
+    QCOMPARE(pins.size(), 1);
+    const auto kept = pins.first().toMap().value(QStringLiteral("text")).toString();
+    QVERIFY2(std::abs(kept.section(QLatin1Char(' '), 0, 0).toDouble() - (one + 50 * std::numbers::pi) / 4) < 0.01, qPrintable(kept));
+}
+
+void ApplicationControllerTest::aDrawingIsEditedKeptAndExported()
+{
+    using Note = loupe::sheet::Note;
+    QTemporaryDir place;
+    QTemporaryDir cache;
+    const auto file = place.filePath(QStringLiteral("plate.dxf"));
+    QVERIFY(QFile::copy(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf"), file));
+    QFile original(file);
+    QVERIFY(original.open(QIODevice::ReadOnly));
+    const auto bytes = original.readAll();
+    original.close();
+    const auto wait = [](QSignalSpy& spy) { return !spy.isEmpty() || spy.wait(10'000); };
+    std::size_t entities = 0;
+    {
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+        controller.openFile(QUrl::fromLocalFile(file));
+        QTRY_VERIFY_WITH_TIMEOUT(controller.documentState() == loupe::app::DocumentState::SheetReady, 10'000);
+        auto& sheet = controller.sheet();
+        auto& edit = sheet.edit();
+        sheet.setPage(0);
+        sheet.setScale(2);
+        entities = sheet.current()->scene.document->entities.size();
+        edit.setActive(true);
+
+        // A click on a circle and one for the place is a whole dimension.
+        edit.setTool(QStringLiteral("dimension"));
+        clickIn(edit, {60 + 25 * 0.6, 60 + 25 * 0.8});
+        clickIn(edit, {110, 100});
+        QCOMPARE(edit.notes().size(), std::size_t{1});
+        QCOMPARE(edit.notes().back().measure, Note::Measure::Diameter);
+        QCOMPARE(QString::fromStdString(loupe::sheet::dimensionText(edit.notes().back(), 2)), QStringLiteral("Ø25"));
+        // Between two points, straight up because it is put beside them.
+        clickIn(edit, {0.5, 0.5});
+        clickIn(edit, {60.5, 60.5});
+        clickIn(edit, {-20, 30});
+        QCOMPARE(edit.notes().back().measure, Note::Measure::Vertical);
+        QCOMPARE(loupe::sheet::dimensionValue(edit.notes().back()), 30.0);
+
+        // Shift keeps a line at 45 degrees.
+        edit.setTool(QStringLiteral("line"));
+        edit.setDashed(true);
+        edit.setColor(QStringLiteral("#FF3B30"));
+        dragIn(edit, {220, 30}, {250, 64}, true);
+        const auto line = edit.notes().back();
+        QVERIFY(std::abs((line.b.x - line.a.x) - (line.b.y - line.a.y)) < 1e-9);
+        QVERIFY(line.dashed && line.color.rgb == 0xFF3B30);
+
+        // Text, and what ends it otherwise than Enter keeps it too.
+        edit.setTool(QStringLiteral("text"));
+        clickIn(edit, {220, 100});
+        QVERIFY(!edit.typing().isEmpty());
+        edit.typed(QStringLiteral("Deburr 去毛刺"));
+        edit.setTool(QStringLiteral("select"));
+        QCOMPARE(QString::fromStdString(edit.notes().back().text), QStringLiteral("Deburr 去毛刺"));
+        QCOMPARE(edit.notes().size(), std::size_t{4});
+
+        // Moved, restyled, undone step by step.
+        const auto before = edit.notes().back().a;
+        dragIn(edit, {before.x + 1, before.y - 1}, {before.x + 11, before.y + 4});
+        QVERIFY(std::abs(edit.notes().back().a.x - before.x - 10) < 1e-9);
+        QCOMPARE(edit.selectedCount(), 1);
+        edit.setSize(QStringLiteral("l"));
+        edit.undo();
+        edit.undo();
+        QCOMPARE(edit.notes().back().a.x, before.x);
+
+        // Removed things are neither drawn nor there to click; Original shows them.
+        clickIn(edit, {60 + 25 * 0.6, 60 - 25 * 0.8});
+        QCOMPARE(edit.selectedEntities().size(), std::size_t{1});
+        edit.removeSelection();
+        const auto hole = [&] { return loupe::sheet::pick(sheet.current()->scene, sheet.shown(), {60 + 25 * 0.6, 60 - 25 * 0.8}, 0.5).has_value(); };
+        QVERIFY(!hole());
+        edit.setShowOriginal(true);
+        QVERIFY(hole());
+        QVERIFY(edit.notesShown().empty());
+        edit.setShowOriginal(false);
+        edit.undo();
+        QVERIFY(hole());
+        edit.redo();
+        QVERIFY(!hole());
+    }
+
+    // The next time the file is opened it is as it was left, and the file never changed.
+    loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+    controller.openFile(QUrl::fromLocalFile(file));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.documentState() == loupe::app::DocumentState::SheetReady, 10'000);
+    auto& sheet = controller.sheet();
+    auto& edit = sheet.edit();
+    sheet.setPage(0);
+    QCOMPARE(edit.notes().size(), std::size_t{4});
+    QVERIFY(edit.edited());
+    QCOMPARE(sheet.scale(), 2.0);
+
+    QSignalSpy exported(&sheet, &loupe::app::sheet::SheetController::exported);
+    const auto dxf = QUrl::fromLocalFile(place.filePath(QStringLiteral("out.dxf")));
+    sheet.exportDxf(dxf);
+    QVERIFY(wait(exported));
+    QVERIFY2(exported.first().first().toBool(), qPrintable(exported.first().at(1).toString()));
+    loupe::app::sheet::SheetController again;
+    again.open(dxf.toLocalFile());
+    QTRY_VERIFY_WITH_TIMEOUT(again.ready(), 5000);
+    QCOMPARE(again.current()->scene.document->entities.size(), entities - 1 + 4);
+    // Not over the file that is open.
+    exported.clear();
+    sheet.exportDxf(QUrl::fromLocalFile(file));
+    QVERIFY(wait(exported));
+    QVERIFY(!exported.first().first().toBool());
+    QVERIFY(original.open(QIODevice::ReadOnly));
+    QCOMPARE(original.readAll(), bytes);
+
+    // At true size a page is as large as the drawing; fitted it is the paper asked for.
+    for (const auto& paper : {QStringLiteral("true"), QStringLiteral("a4")}) {
+        exported.clear();
+        const auto to = place.filePath(paper + QStringLiteral(".pdf"));
+        sheet.exportPdf(QUrl::fromLocalFile(to), true, paper);
+        QVERIFY(wait(exported));
+        QVERIFY2(exported.first().first().toBool(), qPrintable(exported.first().at(1).toString()));
+        QFile pdf(to);
+        QVERIFY(pdf.open(QIODevice::ReadOnly));
+        const auto text = QString::fromLatin1(pdf.readAll());
+        static const QRegularExpression box(QStringLiteral("/MediaBox \\[0 0 ([0-9.]+) ([0-9.]+)\\]"));
+        auto matches = box.globalMatch(text);
+        int pages = 0;
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            const auto wide = match.captured(1).toDouble() / 72 * 25.4;
+            const auto high = match.captured(2).toDouble() / 72 * 25.4;
+            ++pages;
+            if (paper == QStringLiteral("a4")) QVERIFY2(std::abs(std::max(wide, high) - 297) < 1 && std::abs(std::min(wide, high) - 210) < 1, qPrintable(match.captured()));
+            else QVERIFY2(wide > 200 && high > 120, qPrintable(match.captured()));
+        }
+        QVERIFY(pages >= 4);
+    }
+
+    // A picture: nothing behind the lines.
+    exported.clear();
+    const auto png = place.filePath(QStringLiteral("out.png"));
+    sheet.capturePicture(QUrl::fromLocalFile(png), 0, 0, 0, 0, 1000, QStringLiteral("black"));
+    QVERIFY(wait(exported));
+    const QImage image(png);
+    QVERIFY(image.width() > 1000 && image.hasAlphaChannel());
+    QCOMPARE(image.pixelColor(0, 0).alpha(), 0);
+    int solid = 0;
+    for (int y = 0; y < image.height(); y += 3)
+        for (int x = 0; x < image.width(); x += 3) solid += image.pixelColor(x, y).alpha() > 200 ? 1 : 0;
+    QVERIFY(solid > 200 && solid < image.width() * image.height() / 9 / 4);
+}
+
 void ApplicationControllerTest::aDrawingOpensPageByPageAndComesBackAsItWas_data()
 {
     QTest::addColumn<QString>("file");
@@ -704,7 +925,7 @@ void ApplicationControllerTest::aDrawingOpensPageByPageAndComesBackAsItWas()
 #endif
     QFETCH(QString, file);
     using loupe::app::DocumentState;
-    const auto value = [](const loupe::app::sheet::SheetController& sheet) { return sheet.result().value(QStringLiteral("value")).toString(); };
+    const auto value = [](loupe::app::sheet::SheetController& sheet) { return sheet.measure().valueText(); };
     QTemporaryDir cache;
     QVariantMap left;
     {
@@ -721,9 +942,12 @@ void ApplicationControllerTest::aDrawingOpensPageByPageAndComesBackAsItWas()
         QCOMPARE(sheet.unit(), QStringLiteral("mm"));
         QVERIFY(sheet.unitKnown());
 
-        // The edge of the 50 mm hole.
+        // Its dimension says 20000 where 200 is drawn: at 1:100, until told otherwise.
         sheet.setPage(0);
-        sheet.clickAt({60 + 25 * 0.6, 60 + 25 * 0.8}, 0.5);
+        QVERIFY(std::abs(sheet.scale() - 0.01) < 1e-9);
+        sheet.setScale(1);
+        // The edge of the 50 mm hole.
+        sheet.measure().clickAt({60 + 25 * 0.6, 60 + 25 * 0.8}, 0.5, false);
         QVERIFY2(value(sheet).contains(QStringLiteral("50 mm")), qPrintable(value(sheet)));
         // In another unit it is another size, and the file is asked about again only if told.
         sheet.setUnit(QStringLiteral("in"));
@@ -749,6 +973,8 @@ void ApplicationControllerTest::aDrawingOpensPageByPageAndComesBackAsItWas()
     QCOMPARE(qobject_cast<loupe::app::sheet::SheetLayers*>(sheet.layersObject())->hiddenCount(), 1);
     QCOMPARE(sheet.view().centre.y, 34.0);
     QCOMPARE(sheet.view().scale, 5.0);
+    sheet.setPage(0);
+    QCOMPARE(sheet.scale(), 1.0);
 
     // A model in the same tab afterwards has nothing of the drawing left.
     const auto fixture = loupe::tests::writeTwoDefinitionAssembly(QStringLiteral("controller-after-sheet.step").toStdString());

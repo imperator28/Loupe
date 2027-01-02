@@ -91,6 +91,12 @@ qt_add_executable(loupe-app
     sheet/DwgConverter.h
     sheet/SheetController.cpp
     sheet/SheetController.h
+    sheet/SheetEdit.cpp
+    sheet/SheetEdit.h
+    sheet/SheetExport.cpp
+    sheet/SheetExport.h
+    sheet/SheetMeasure.cpp
+    sheet/SheetMeasure.h
     sheet/SheetText.cpp
     sheet/SheetText.h
     sheet/SheetView.cpp
@@ -285,6 +291,7 @@ qt_add_qml_module(loupe-app
         qml/inspect/CapturePanel.qml
         qml/inspect/CadEdgeMaterial.qml
         qml/inspect/ThemedColorDialog.qml
+        qml/sheet/SheetTag.qml
         qml/sheet/SheetWorkspace.qml
     RESOURCES
         qml/inspect/viewcube/top.svg

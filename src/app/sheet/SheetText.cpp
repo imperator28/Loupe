@@ -461,4 +461,34 @@ QString plainText(const Document& document, const Text& text)
     return result.join(QLatin1Char('\n')).trimmed();
 }
 
+namespace {
+QFont noteFont()
+{
+    QFont font;
+    font.setPixelSize(kPiecePixels);
+    font.setHintingPreference(QFont::PreferNoHinting);
+    return font;
+}
+} // namespace
+
+double noteEm() { return kPiecePixels / capitalHeight(noteFont()); }
+
+double noteWidth(const std::string& text)
+{
+    const auto font = noteFont();
+    return QFontMetricsF(font).horizontalAdvance(QString::fromStdString(text)) / capitalHeight(font);
+}
+
+TextPiece notePiece(const loupe::sheet::NoteLabel& label)
+{
+    TextPiece piece;
+    piece.text = QString::fromStdString(label.text);
+    piece.font = noteFont();
+    const auto size = label.height / capitalHeight(piece.font);
+    piece.placed.origin = label.centred ? label.at - label.along * (noteWidth(label.text) * label.height / 2) : label.at;
+    piece.placed.u = label.along * size;
+    piece.placed.v = Vec{label.along.y, -label.along.x} * size;
+    return piece;
+}
+
 } // namespace loupe::app::sheet

@@ -22,7 +22,8 @@ else()
     set(_loupe_qpa_platform "minimal")
 endif()
 
-add_executable(loupe-sheet-tests core/test_sheet.cpp)
+add_executable(loupe-sheet-tests core/test_sheet.cpp core/test_sheet_notes.cpp)
+target_compile_definitions(loupe-sheet-tests PRIVATE LOUPE_FIXTURES_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures")
 target_link_libraries(loupe-sheet-tests PRIVATE loupe::sheet Catch2::Catch2WithMain)
 loupe_enable_warnings(loupe-sheet-tests)
 include(Catch)
@@ -117,6 +118,12 @@ add_executable(loupe-application-controller-tests
     "${PROJECT_SOURCE_DIR}/src/app/sheet/DwgConverter.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetController.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetController.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetEdit.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetEdit.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetExport.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetExport.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetMeasure.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetMeasure.h"
     "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetText.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.h"
@@ -254,6 +261,12 @@ add_executable(loupe-qml-smoke-tests
     "${PROJECT_SOURCE_DIR}/src/app/sheet/DwgConverter.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetController.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetController.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetEdit.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetEdit.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetExport.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetExport.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetMeasure.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetMeasure.h"
     "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetText.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.h"

@@ -137,6 +137,7 @@ private slots:
     void drawingPreviewZoomKeepsThePointUnderTheCursorFixed();
     void drawingQueueThumbnailFlattensTheCapturedPreview();
     void aDrawingIsShownFlatAndMeasuredWhereItIsClicked();
+    void aDrawingIsEditedFromItsToolbar();
     void aDrawingsTabHasNothingOfTheThreeDimensionalTools();
 };
 
@@ -3420,12 +3421,13 @@ void QmlSmokeTest::aDrawingIsShownFlatAndMeasuredWhereItIsClicked()
     QTRY_VERIFY_WITH_TIMEOUT(controller.sheet().ready(), 5000);
     auto& sheet = controller.sheet();
     sheet.setPage(0);
+    sheet.setScale(1);
     auto* view = workspace->findChild<loupe::app::sheet::SheetView*>(QStringLiteral("sheetView"));
     QVERIFY(view != nullptr);
     QTRY_VERIFY_WITH_TIMEOUT(view->drawn(), 5000);
 
     const auto at = [view](const double x, const double y) { return view->mapToScene(view->toScreen(x, y)).toPoint(); };
-    const auto value = [&sheet] { return sheet.result().value(QStringLiteral("value")).toString(); };
+    const auto value = [&sheet] { return sheet.measure().valueText(); };
     // The line is where a click on it is taken, and only there.
     const auto edgeDrawn = [&](const double x, const double y) {
         const auto image = window.grabWindow();
@@ -3452,7 +3454,7 @@ void QmlSmokeTest::aDrawingIsShownFlatAndMeasuredWhereItIsClicked()
     QTest::mouseClick(&window, Qt::LeftButton, {}, at(60 + 25 * 0.6, 60 + 25 * 0.8));
     QVERIFY2(value().contains(QStringLiteral("90")), qPrintable(value()));
     QTest::keyClick(&window, Qt::Key_Escape);
-    QVERIFY(sheet.result().isEmpty());
+    QVERIFY(value().isEmpty());
 
     // The wheel zooms at the pointer: what is under it stays there.
     const auto under = at(150, 60);
@@ -3467,7 +3469,7 @@ void QmlSmokeTest::aDrawingIsShownFlatAndMeasuredWhereItIsClicked()
     QTest::mouseMove(&window, under + QPoint(40, 25));
     QTest::mouseRelease(&window, Qt::MiddleButton, {}, under + QPoint(40, 25));
     QVERIFY(QLineF(at(150, 60), under + QPoint(40, 25)).length() < 2);
-    QVERIFY(sheet.result().isEmpty());
+    QVERIFY(value().isEmpty());
     QTest::keyClick(&window, Qt::Key_F);
     QVERIFY(std::abs(view->zoom() - 1) < 1e-6);
 
@@ -3483,12 +3485,106 @@ void QmlSmokeTest::aDrawingIsShownFlatAndMeasuredWhereItIsClicked()
     // Pages, by key and by row.
     QTest::keyClick(&window, Qt::Key_PageDown);
     QCOMPARE(sheet.page(), 1);
-    QVERIFY(sheet.result().isEmpty());
+    QVERIFY(value().isEmpty());
     auto* next = findItemByObjectName(workspace, QStringLiteral("nextPage"));
     QVERIFY(next != nullptr && next->isVisible());
     QTest::mouseClick(&window, Qt::LeftButton, {}, next->mapToScene(next->boundingRect().center()).toPoint());
     QCOMPARE(sheet.page(), 2);
     QTRY_VERIFY_WITH_TIMEOUT(view->drawn(), 3000);
+}
+
+void QmlSmokeTest::aDrawingIsEditedFromItsToolbar()
+{
+    QTemporaryDir cache;
+    loupe::app::ApplicationController controller(QStringLiteral("no-worker"), cache.path());
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/sheet/SheetWorkspace.qml")));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())}}));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* workspace = qobject_cast<QQuickItem*>(object.get());
+    QQuickWindow window;
+    window.resize(1100, 700);
+    workspace->setParentItem(window.contentItem());
+    workspace->setSize({1100, 700});
+    window.show();
+    window.requestActivate();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    controller.openFile(QUrl::fromLocalFile(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf")));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.sheet().ready(), 5000);
+    auto& sheet = controller.sheet();
+    sheet.setPage(0);
+    sheet.setScale(1);
+    auto& edit = sheet.edit();
+    auto* view = workspace->findChild<loupe::app::sheet::SheetView*>(QStringLiteral("sheetView"));
+    QTRY_VERIFY_WITH_TIMEOUT(view->drawn(), 5000);
+    const auto at = [view](const double x, const double y) { return view->mapToScene(view->toScreen(x, y)).toPoint(); };
+    const auto press = [&](const QString& name) {
+        auto* item = findItemByObjectName(workspace, name);
+        if (!item || !item->isVisible() || !item->isEnabled()) return false;
+        QCoreApplication::processEvents();
+        QTest::mouseClick(&window, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
+        QCoreApplication::processEvents();
+        return true;
+    };
+
+    // Looking is the default: nothing is changed until Edit is on.
+    QTest::keyClick(&window, Qt::Key_Delete);
+    QVERIFY(!edit.edited());
+    QVERIFY(press(QStringLiteral("sheetEdit")));
+    QVERIFY(edit.active());
+    // The whole toolbar is inside the drawing's panel.
+    auto* dock = findItemByObjectName(workspace, QStringLiteral("sheetDock"));
+    QTRY_VERIFY_WITH_TIMEOUT(dock->x() >= 0 && dock->x() + dock->width() <= dock->parentItem()->width(), 2000);
+
+    // Text typed where it is clicked; a letter that is a shortcut elsewhere is a letter here.
+    QVERIFY(press(QStringLiteral("sheetTool-text")));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(100, 30));
+    auto* words = findItemByObjectName(workspace, QStringLiteral("sheetWords"));
+    QTRY_VERIFY_WITH_TIMEOUT(words != nullptr && words->isVisible() && words->hasActiveFocus(), 2000);
+    for (const auto key : {Qt::Key_F, Qt::Key_I, Qt::Key_T}) QTest::keyClick(&window, key);
+    QTest::keyClick(&window, Qt::Key_Return);
+    QCOMPARE(edit.notes().size(), std::size_t{1});
+    QCOMPARE(QString::fromStdString(edit.notes().front().text).toLower(), QStringLiteral("fit"));
+
+    // A dimension with two clicks, in red.
+    QVERIFY(press(QStringLiteral("sheetTool-dimension")));
+    edit.setColor(QStringLiteral("#FF3B30"));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(150 + 10 * 0.6, 60 + 10 * 0.8));
+    QTest::mouseMove(&window, at(175, 90));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(180, 95));
+    QCOMPARE(edit.notes().size(), std::size_t{2});
+    const auto redNear = [&](const double x, const double y) {
+        const auto image = window.grabWindow();
+        const auto p = (QPointF(at(x, y)) * image.devicePixelRatio()).toPoint();
+        for (int dx = -3; dx <= 3; ++dx)
+            for (int dy = -3; dy <= 3; ++dy)
+                if (const auto c = image.pixelColor(p + QPoint(dx, dy)); c.red() > 180 && c.green() < 130 && c.blue() < 130) return true;
+        return false;
+    };
+    // On its leader, past the circle.
+    const QPointF middle(150 + (180 - 150) * 0.7, 60 + (95 - 60) * 0.7);
+    QTRY_VERIFY_WITH_TIMEOUT(redNear(middle.x(), middle.y()), 3000);
+
+    // Selected by a click and taken out by a key; undone by the button.
+    QVERIFY(press(QStringLiteral("sheetTool-select")));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(middle.x(), middle.y()));
+    QCOMPARE(edit.selectedCount(), 1);
+    QTest::keyClick(&window, Qt::Key_Delete);
+    QCOMPARE(edit.notes().size(), std::size_t{1});
+    QTRY_VERIFY_WITH_TIMEOUT(!redNear(middle.x(), middle.y()), 3000);
+    QVERIFY(press(QStringLiteral("sheetUndo")));
+    QCOMPARE(edit.notes().size(), std::size_t{2});
+
+    QVERIFY(press(QStringLiteral("sheetDone")));
+    QVERIFY(!edit.active());
+    // What was added stays in the view, and Measure works again.
+    QTRY_VERIFY_WITH_TIMEOUT(redNear(middle.x(), middle.y()), 3000);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(60 + 25 * 0.6, 60 + 25 * 0.8));
+    QVERIFY(sheet.measure().valueText().contains(QStringLiteral("50")));
 }
 
 void QmlSmokeTest::aDrawingsTabHasNothingOfTheThreeDimensionalTools()

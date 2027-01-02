@@ -1,12 +1,16 @@
 #pragma once
 
+#include "app/sheet/SheetEdit.h"
+#include "app/sheet/SheetMeasure.h"
 #include "app/sheet/SheetText.h"
 #include "core/sheet/SheetScene.h"
 
 #include <QAbstractListModel>
 #include <QColor>
 #include <QElapsedTimer>
+#include <QJsonObject>
 #include <QObject>
+#include <QUrl>
 #include <QVariantMap>
 
 #include <atomic>
@@ -27,6 +31,7 @@ struct PageScene final {
     std::vector<Words> words;
 };
 
+struct SheetPrint;
 class SheetController;
 
 // The layers with something on the page shown.
@@ -72,8 +77,15 @@ class SheetController final : public QObject {
     Q_PROPERTY(QStringList notes READ notes NOTIFY pagesChanged)
     // Dimensions whose text was typed and disagrees with what they measure, on this page.
     Q_PROPERTY(int typedOverCount READ typedOverCount NOTIFY pageChanged)
-    // {title, value, details: [{label, value}], hint, warning}, or empty.
-    Q_PROPERTY(QVariantMap result READ result NOTIFY resultChanged)
+    // What is measured on it (SheetMeasure).
+    Q_PROPERTY(QObject* measure READ measureObject CONSTANT)
+    // What is taken out and added (SheetEdit).
+    Q_PROPERTY(QObject* edit READ editObject CONSTANT)
+    // How many times its size this page is drawn: 4 for 4:1, 0.1 for 1:10. Going by the page's
+    // dimensions until it is set.
+    Q_PROPERTY(double scale READ scale WRITE setScale NOTIFY scaleChanged)
+    Q_PROPERTY(QString scaleNote READ scaleNote NOTIFY scaleChanged)
+    Q_PROPERTY(bool exporting READ exporting NOTIFY exportingChanged)
 
 public:
     using Document = loupe::sheet::Document;
@@ -94,37 +106,48 @@ public:
     [[nodiscard]] QVariantList pages() const;
     [[nodiscard]] int page() const noexcept { return page_; }
     void setPage(int page);
+    [[nodiscard]] double scale() const;
+    void setScale(double scale);
+    [[nodiscard]] QString scaleNote() const;
+    // What was measured last is really this long, in the unit it is shown in.
+    Q_INVOKABLE void setScaleFromLength(double length);
+    [[nodiscard]] QObject* editObject() noexcept { return &edit_; }
+    [[nodiscard]] SheetEdit& edit() noexcept { return edit_; }
+
+    // --- other files. Each ends with exported(). ------------------------------------------
+    [[nodiscard]] bool exporting() const noexcept { return exporting_; }
+    // Beside the opened file, with "edited" in its name.
+    Q_INVOKABLE [[nodiscard]] QUrl suggestedFile(const QString& suffix) const;
+    // The whole file, every page and layer, with what was taken out and added.
+    Q_INVOKABLE void exportDxf(const QUrl& to);
+    // What is shown; `paper` as for writePdf().
+    Q_INVOKABLE void exportPdf(const QUrl& to, bool allPages, const QString& paper);
+    // A picture on a transparent background: of a part of the page, or with no width all of
+    // it. To the clipboard when `to` is empty.
+    Q_INVOKABLE void capturePicture(const QUrl& to, double x, double y, double width, double height, double viewPixels, const QString& lines);
+
+    // What is done to this file, to be kept with it, and given back before opened().
+    [[nodiscard]] QJsonObject edits() const;
+    void setEdits(const QJsonObject& edits) { pendingEdits_ = edits; }
     [[nodiscard]] QObject* layersObject() noexcept { return &layers_; }
     [[nodiscard]] QString unit() const { return unit_; }
     [[nodiscard]] bool unitKnown() const noexcept { return unitKnown_; }
     void setUnit(const QString& unit);
     [[nodiscard]] QStringList notes() const;
     [[nodiscard]] int typedOverCount() const noexcept { return static_cast<int>(typedOver_.size()); }
-    [[nodiscard]] QVariantMap result() const { return result_; }
+    [[nodiscard]] QObject* measureObject() noexcept { return &measure_; }
+    [[nodiscard]] SheetMeasure& measure() noexcept { return measure_; }
 
     // --- for the view -------------------------------------------------------------------------
     struct View final {
         Vec centre;
         double scale{}; // pixels per drawing unit; 0: show all of it
     };
-    // What the pointer is over or has picked, to draw.
-    struct Marks final {
-        std::optional<loupe::sheet::Target> hover;
-        loupe::sheet::SnapKind snap{loupe::sheet::SnapKind::None};
-        std::vector<loupe::sheet::Target> picks;
-        loupe::sheet::Measurement measurement;
-        loupe::sheet::Region region;
-    };
     [[nodiscard]] std::shared_ptr<const PageScene> current() const { return current_; }
     [[nodiscard]] const loupe::sheet::Shown& shown() const noexcept { return shown_; }
-    [[nodiscard]] const Marks& marks() const noexcept { return marks_; }
     [[nodiscard]] View view() const;
     void setView(const View& view);
 
-    void hoverAt(Vec at, double tolerance);
-    void hoverNothing();
-    void clickAt(Vec at, double tolerance);
-    Q_INVOKABLE void clearMeasurement();
     // The next dimension that was typed over, for the view to go to.
     Q_INVOKABLE void showNextTypedOver();
 
@@ -139,29 +162,35 @@ signals:
     void pageChanged();
     void unitChanged();
     void unitChosen(const QString& unit);
-    void resultChanged();
+    void scaleChanged();
+    void editsChanged();
+    void exportingChanged();
+    void exported(bool ok, const QString& message, const QUrl& file);
     void shownChanged();
-    void marksChanged();
     void goTo(double x, double y, double width, double height);
 
 private:
     friend class SheetLayers;
     struct Loaded;
     void finished(const std::shared_ptr<Loaded>& loaded);
-    void usePage(int page, std::shared_ptr<const PageScene> scene);
-    [[nodiscard]] std::optional<loupe::sheet::Target> targetAt(Vec at, double tolerance, loupe::sheet::SnapKind& snapped) const;
-    void updateResult();
-    [[nodiscard]] QString formatted(const loupe::sheet::Value& value) const;
+    void usePage(int page, std::shared_ptr<PageScene> scene);
+    void applyScales();
+    void setDecimals();
+    [[nodiscard]] SheetPrint print(int page, const std::shared_ptr<const PageScene>& scene) const;
+    void run(const QUrl& to, std::function<QString()> work);
 
     std::shared_ptr<const Document> document_;
     std::shared_ptr<const PageScene> current_;
-    std::map<int, std::shared_ptr<const PageScene>> scenes_;
+    std::map<int, std::shared_ptr<PageScene>> scenes_;
     std::map<int, View> views_;
     SheetLayers layers_{*this};
     loupe::sheet::Shown shown_;
-    Marks marks_;
-    QVariantMap result_;
-    QString words_; // of a text that was clicked
+    SheetMeasure measure_;
+    SheetEdit edit_;
+    std::map<int, double> scales_; // set by the user
+    QJsonObject pendingEdits_;
+    QString path_;
+    bool exporting_{false};
     QVariantMap pendingState_;
     std::vector<std::uint32_t> typedOver_; // entities
     std::size_t nextTypedOver_{};

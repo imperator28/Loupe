@@ -10,6 +10,17 @@
   panel says what unit the file is drawn in and lets you set it, what in the file is not shown,
   and which dimensions have typed text that is not the size drawn. Middle-drag pans, the wheel
   zooms at the pointer. The file is never changed (#57).
+- **Measure on a drawing picks like Measure on a model**: end points, midpoints, circle centres,
+  crossings, any point on a line or anywhere, by mode (Points, Edge, Radius, Angle, Area), with
+  results you can keep in the view. Sizes follow the scale the drawing is made at, read from its
+  own dimensions; change it in the panel, or set it from a length you know (#57).
+- **Edit a drawing**: take out lines, text or a whole border, and add dimensions, text, arrows,
+  lines, rectangles and circles, in seven colours, three weights, solid or dashed. Everything
+  snaps to ends, middles and centres; Shift keeps lines straight or at 45°. Changes are kept per
+  file with undo, and Original shows the file as it was (#57).
+- **File > Export as PDF or DXF** for drawings: PDF at true size or fitted to a paper size; DXF
+  with everything you did not touch exactly as it was and added dimensions that CAD can edit.
+  Capture makes line art on a transparent background (#57).
 - **Rename parts and sub-assemblies**: F2 or double-click in the assembly tree, or Rename… in the
   menus and Properties. A new name goes to every copy, or to this copy only, shows everywhere in
   Loupe and is written to STEP files and used for exported file names. The file's own name stays

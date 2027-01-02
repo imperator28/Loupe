@@ -20,10 +20,16 @@ class SheetView : public QQuickItem {
     Q_PROPERTY(QColor ink MEMBER ink_ WRITE setInk NOTIFY colorsChanged)
     Q_PROPERTY(QColor accent MEMBER accent_ WRITE setAccent NOTIFY colorsChanged)
     Q_PROPERTY(QColor measureColor MEMBER measureColor_ WRITE setMeasureColor NOTIFY colorsChanged)
-    // Where the measurement is on screen, for its tag.
+    // By key, as in the theme, for measurements kept in the view.
+    Q_PROPERTY(QVariantMap pinColors MEMBER pinColors_ WRITE setPinColors NOTIFY colorsChanged)
+    // Where the measurement's value goes on screen, for its tag.
     Q_PROPERTY(QPointF markPosition READ markPosition NOTIFY markPositionChanged)
     // Of the size that shows the whole page.
     Q_PROPERTY(double zoom READ zoom NOTIFY markPositionChanged)
+    // Pixels for one unit of the drawing.
+    Q_PROPERTY(double pixelsPerUnit READ pixelsPerUnit NOTIFY markPositionChanged)
+    // Changes when the view moves, for what is placed with toScreen().
+    Q_PROPERTY(int revision READ revision NOTIFY markPositionChanged)
     // Drawn at least once since the page was shown.
     Q_PROPERTY(bool drawn READ drawn NOTIFY drawnChanged)
 
@@ -37,8 +43,11 @@ public:
     void setInk(const QColor& color);
     void setAccent(const QColor& color);
     void setMeasureColor(const QColor& color);
+    void setPinColors(const QVariantMap& colors);
     [[nodiscard]] QPointF markPosition() const;
+    [[nodiscard]] int revision() const noexcept { return revision_; }
     [[nodiscard]] double zoom() const;
+    [[nodiscard]] double pixelsPerUnit() const noexcept { return scale_; }
     [[nodiscard]] bool drawn() const noexcept { return drawn_; }
 
     Q_INVOKABLE void fit();
@@ -62,6 +71,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseUngrabEvent() override;
     void hoverMoveEvent(QHoverEvent* event) override;
     void hoverLeaveEvent(QHoverEvent* event) override;
@@ -78,10 +88,14 @@ private:
     [[nodiscard]] double fitScale() const;
     void showPage();
     void moved();
+    void marksMoved();
     void rebuild();        // everything, as when a layer is switched
     void requestMesh(bool whole);
     [[nodiscard]] std::uint32_t colorOf(const loupe::sheet::Color& color) const;
     [[nodiscard]] Mesh markMesh() const;
+    void notesMoved();
+    [[nodiscard]] bool editing() const;
+    [[nodiscard]] SheetEdit::Pointer pointerAt(QPointF point, Qt::KeyboardModifiers modifiers) const;
 
     QPointer<SheetController> sheet_;
     std::shared_ptr<const PageScene> scene_;
@@ -94,6 +108,8 @@ private:
     bool detailDirty_{false};
     bool wordsDirty_{true};
     bool marksDirty_{true};
+    bool notesDirty_{true};
+    int revision_{0};
     bool drawn_{false};
     int meshGeneration_{0};
     bool meshing_{false};
@@ -103,10 +119,12 @@ private:
     QPointF lastAt_;
     Qt::MouseButton pressed_{Qt::NoButton};
     bool dragged_{false};
+    bool twice_{false};
     QColor paper_{Qt::white};
     QColor ink_{Qt::black};
     QColor accent_{Qt::blue};
     QColor measureColor_{Qt::darkYellow};
+    QVariantMap pinColors_;
 };
 
 } // namespace loupe::app::sheet

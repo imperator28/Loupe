@@ -188,6 +188,7 @@ private:
         double height{};
     };
     std::vector<Layout> layouts_;
+    std::map<std::string, std::uint64_t> sheetEnds_;
     std::unordered_map<std::uint64_t, std::string> recordNames_;
     std::unordered_map<std::uint64_t, std::uint32_t> layerHandles_;
     bool sheetOpen_{false};
@@ -282,6 +283,15 @@ private:
         return {Color::Kind::Rgb, indexedColor(index)};
     }
 
+    TableMarks* marksOf(std::string_view table)
+    {
+        if (table == "LAYER") return &d_.marks.layers;
+        if (table == "LTYPE") return &d_.marks.linetypes;
+        if (table == "STYLE") return &d_.marks.textStyles;
+        if (table == "BLOCK_RECORD") return &d_.marks.blockRecords;
+        return nullptr;
+    }
+
     void tables()
     {
         Pair pair;
@@ -292,20 +302,23 @@ private:
             if (pair.value == "TABLE") {
                 collect();
                 table = text(2);
-                if (table == "LAYER") d_.marks.layerTableHandle = handleOf(text(5));
-                if (table == "BLOCK_RECORD") d_.marks.blockRecordTableHandle = handleOf(text(5));
+                if (auto* marks = marksOf(table)) marks->handle = handleOf(text(5));
                 noteHandle();
                 continue;
             }
             if (pair.value == "ENDTAB") {
-                if (table == "LAYER") d_.marks.layerTableEnd = cursor_.begin();
-                if (table == "BLOCK_RECORD") d_.marks.blockRecordTableEnd = cursor_.begin();
+                if (auto* marks = marksOf(table)) marks->end = cursor_.begin();
                 continue;
             }
             const auto type = pair.value;
+            const auto begin = cursor_.begin();
             collect();
             noteHandle();
             if (type == "LAYER") {
+                if (d_.marks.layerEnd == 0 || text(2) == "0") {
+                    d_.marks.layerBegin = begin;
+                    d_.marks.layerEnd = cursor_.position();
+                }
                 const auto index = layer(text(2));
                 layerHandles_[handleOf(text(5))] = index;
                 auto& item = d_.layers[index];
@@ -368,6 +381,7 @@ private:
                 block.firstEntity = static_cast<std::uint32_t>(d_.blockEntities.size());
                 inside = true;
             } else if (pair.value == "ENDBLK") {
+                if (const auto name = upper(block.name); inside && name.starts_with("*PAPER_SPACE")) sheetEnds_[name] = cursor_.begin();
                 collect();
                 noteHandle();
                 if (const auto name = upper(block.name); inside && name.starts_with("*PAPER_SPACE")) {
@@ -442,9 +456,14 @@ private:
         const auto modelCount = static_cast<std::uint32_t>(d_.entities.size());
         const auto seen = [](const Entity& e) { return !e.invisible && e.primCount > 0; };
         const auto modelSeen = std::any_of(d_.entities.begin(), d_.entities.end(), seen);
-        if (modelCount > 0) d_.pages.push_back({{}, true, 0, modelCount, 0, 0});
+        if (modelCount > 0) {
+            d_.pages.emplace_back();
+            d_.pages.back().model = true;
+            d_.pages.back().entityCount = modelCount;
+            d_.pages.back().record = d_.marks.modelSpaceRecord;
+        }
         std::stable_sort(layouts_.begin(), layouts_.end(), [](const Layout& a, const Layout& b) { return a.order < b.order; });
-        const auto addSheet = [&](const std::string& key, std::string name, double width, double height) {
+        const auto addSheet = [&](const std::string& key, std::string name, double width, double height, std::uint64_t record) {
             const auto it = sheets_.find(key);
             if (it == sheets_.end()) return;
             const auto entities = std::move(it->second);
@@ -452,23 +471,64 @@ private:
             const auto shows = [&](const Entity& e) { return seen(e) || (e.viewport >= 0 && modelSeen); };
             if (std::none_of(entities.begin(), entities.end(), shows)) return;
             if (key == "*PAPER_SPACE" && sheetOpen_) d_.openPage = d_.pages.size();
-            d_.pages.push_back({std::move(name), false, static_cast<std::uint32_t>(d_.entities.size()), static_cast<std::uint32_t>(entities.size()), width, height});
+            Page page;
+            page.name = std::move(name);
+            page.firstEntity = static_cast<std::uint32_t>(d_.entities.size());
+            page.entityCount = static_cast<std::uint32_t>(entities.size());
+            page.paperWidth = width;
+            page.paperHeight = height;
+            page.record = record;
+            if (key.starts_with('=')) page.layout = key.substr(1);
+            else if (key != "*PAPER_SPACE") page.insertAt = sheetEnds_[key];
+            d_.pages.push_back(std::move(page));
             d_.entities.insert(d_.entities.end(), entities.begin(), entities.end());
         };
         for (const auto& layout : layouts_) {
-            addSheet("=" + layout.name, layout.name, layout.width, layout.height);
-            if (const auto it = recordNames_.find(layout.record); it != recordNames_.end()) addSheet(it->second, layout.name, layout.width, layout.height);
+            addSheet("=" + layout.name, layout.name, layout.width, layout.height, layout.record);
+            if (const auto it = recordNames_.find(layout.record); it != recordNames_.end()) addSheet(it->second, layout.name, layout.width, layout.height, layout.record);
         }
         // An old file has one sheet and no name for it; a damaged one may have lost the names.
         while (!sheets_.empty()) {
             const auto key = sheets_.begin()->first;
             const auto before = sheets_.size();
-            addSheet(key, key.starts_with('=') ? key.substr(1) : std::string("Layout"), 0, 0);
+            addSheet(key, key.starts_with('=') ? key.substr(1) : std::string("Layout"), 0, 0, 0);
             if (sheets_.size() == before) break;
         }
         // Nothing to see in the model: a sheet, when there is one.
         if (d_.openPage == 0 && !modelSeen && modelCount > 0 && d_.pages.size() > 1) d_.openPage = 1;
-        if (d_.pages.empty()) d_.pages.push_back({{}, true, 0, 0, 0, 0});
+        if (d_.pages.empty()) {
+            d_.pages.emplace_back();
+            d_.pages.back().model = true;
+            d_.pages.back().record = d_.marks.modelSpaceRecord;
+        }
+        for (auto& page : d_.pages) findScale(page);
+    }
+
+    // A part drawn at 4:1 has dimensions that each say a quarter of what is drawn, which is
+    // the only place the file says so.
+    void findScale(Page& page)
+    {
+        std::vector<std::pair<double, int>> scales;
+        for (auto i = page.firstEntity; i < page.firstEntity + page.entityCount; ++i) {
+            const auto dimension = d_.entities[i].dimension;
+            if (dimension < 0) continue;
+            auto factor = d_.dimensions[static_cast<std::size_t>(dimension)].factor;
+            if (!(factor > 1e-6) || factor > 1e6) continue;
+            // Drawn in metres with the dimensions in millimetres is another unit, not a scale.
+            const auto perUnit = millimetresPerUnit(d_.insUnits);
+            if (perUnit > 1)
+                for (const auto smaller : {1.0, 10.0, 25.4})
+                    if (smaller < perUnit && std::abs(factor - perUnit / smaller) < 1e-3 * factor) factor = 1;
+            const auto scale = 1 / factor;
+            const auto it = std::find_if(scales.begin(), scales.end(), [&](const auto& s) { return std::abs(s.first - scale) <= 2e-3 * scale; });
+            if (it == scales.end()) scales.emplace_back(scale, 1);
+            else ++it->second;
+        }
+        if (scales.empty()) return;
+        std::stable_sort(scales.begin(), scales.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        page.scale = scales.front().first;
+        page.scaleFromDimensions = true;
+        for (std::size_t i = 1; i < scales.size(); ++i) page.otherScales.push_back(scales[i].first);
     }
 
     bool viewport(Entity& item)
@@ -1014,6 +1074,23 @@ private:
         const auto kind = whole(70) & 7;
         info.angular = kind == 2 || kind == 5;
         info.style = dimensionStyle(text(3));
+        if (!info.angular) {
+            // Its own setting first, then its style's, unless the size it states says otherwise.
+            info.factor = std::abs(d_.dimensionStyles[info.style].lengthFactor);
+            for (std::size_t i = 0; i + 1 < pairs_.size(); ++i)
+                if (pairs_[i].code == 1070 && integer(pairs_[i].value) == 144 && pairs_[i + 1].code == 1040) info.factor = std::abs(number(pairs_[i + 1].value));
+            double drawn = 0;
+            if (kind == 0) drawn = std::abs(dot(vec(14) - vec(13), {std::cos(real(50) * kDegree), std::sin(real(50) * kDegree)}));
+            else if (kind == 1) drawn = length(vec(14) - vec(13));
+            else if (kind == 3) drawn = length(vec(15) - vec(10));
+            else if (kind == 4) drawn = length(vec(15) - vec(10));
+            else info.factor = 0;
+            if (drawn > 1e-9 && info.measured > 1e-9 && info.factor > 0) {
+                const auto stated = info.measured / drawn;
+                // Some programs state the drawn length, some what the text says.
+                if (std::abs(stated - info.factor) > 5e-3 * info.factor && std::abs(stated - 1) > 5e-3) info.factor = stated;
+            }
+        }
         item.dimension = static_cast<std::int32_t>(d_.dimensions.size());
         d_.dimensions.push_back(std::move(info));
         // Its picture is a block of its own, already in place.

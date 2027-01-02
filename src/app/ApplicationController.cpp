@@ -112,6 +112,16 @@ ApplicationController::ApplicationController(const QString& workerExecutable, co
         setImportProgress({}, 1);
         emit documentStateChanged();
     });
+    // What is removed from and added to a drawing is kept beside it, as with a model's edits.
+    connect(&sheet_, &sheet::SheetController::editsChanged, this, [this] {
+        if (!overrideStore_ || !pendingSource_ || documentState_ != DocumentState::SheetReady || !sheet_.ready()) return;
+        const auto edits = sheet_.edits();
+        try {
+            overrideStore_->putEdits(*pendingSource_, edits.isEmpty() ? QByteArray{} : QJsonDocument(QJsonObject{{QStringLiteral("sheet"), edits}}).toJson(QJsonDocument::Compact));
+        } catch (const std::exception&) {
+            // The edits stand for as long as the file is open.
+        }
+    });
     // A unit the user gives a drawing that has none is remembered for that file.
     connect(&sheet_, &sheet::SheetController::unitChosen, this, [this](const QString& unit) {
         if (!overrideStore_ || !pendingSource_ || documentState_ != DocumentState::SheetReady) return;
@@ -814,7 +824,10 @@ void ApplicationController::openSheet()
 {
     setImportProgress(tr("Opening drawing"), 0.1);
     emit documentStateChanged();
+    QJsonObject edits;
+    if (overrideStore_ && pendingSource_) edits = QJsonDocument::fromJson(overrideStore_->edits(*pendingSource_)).object().value(QStringLiteral("sheet")).toObject();
     sheet_.open(pendingPath_);
+    sheet_.setEdits(edits);
 }
 
 void ApplicationController::cancelImport()

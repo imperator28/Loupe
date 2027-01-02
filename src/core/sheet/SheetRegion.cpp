@@ -308,13 +308,13 @@ Region regionAt(const Scene& scene, const Shown& shown, Vec at)
     std::vector<Box> boxes;
     // On a sheet, within the view it is in, and as big as the real thing.
     std::int32_t view = -1;
-    double scale = 1;
+    auto scale = scaleIn(scene, -1);
     for (const auto& item : scene.items) {
         if (item.view < 0 || item.view == view) continue;
         const auto& through = scene.document->viewports[static_cast<std::size_t>(item.view)];
         if (!through.window.contains(at)) continue;
         view = item.view;
-        scale = through.scale;
+        scale = scaleIn(scene, view);
     }
     const auto real = [scale](Region found) {
         found.area /= scale * scale;
