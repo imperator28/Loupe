@@ -1,6 +1,7 @@
 #include "core/sheet/SheetDocument.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -8,6 +9,14 @@
 #include <map>
 #include <unordered_map>
 #include <utility>
+
+#ifndef __cpp_lib_to_chars
+#include <cstdlib>
+#include <locale.h>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
+#endif
 
 namespace loupe::sheet {
 namespace {
@@ -25,8 +34,18 @@ double number(std::string_view text)
 {
     if (!text.empty() && text.front() == '+') text.remove_prefix(1);
     double value = 0;
+#ifdef __cpp_lib_to_chars
     const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
     return result.ec == std::errc{} && std::isfinite(value) ? value : 0.0;
+#else
+    // Xcode's library reads only whole numbers that way. This one needs an end to the text, and
+    // the plain locale: in many others a point is not what comes before decimals.
+    static const auto plain = newlocale(LC_ALL_MASK, "C", nullptr);
+    std::array<char, 64> copy{};
+    text.copy(copy.data(), copy.size() - 1);
+    value = strtod_l(copy.data(), nullptr, plain);
+    return std::isfinite(value) ? value : 0.0;
+#endif
 }
 
 int integer(std::string_view text)
