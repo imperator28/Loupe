@@ -48,6 +48,9 @@ class SheetEdit final : public QObject {
     // How large the shape is that is selected, drawn or under the pointer: {text, x, y}, in the
     // drawing, to go under it; or empty.
     Q_PROPERTY(QVariantMap measures READ measures NOTIFY drawingChanged)
+    // The unit sizes of shapes are shown and typed in. The drawing stays in its own.
+    Q_PROPERTY(QString sizeUnit READ sizeUnit WRITE setSizeUnit NOTIFY lookChanged)
+    Q_PROPERTY(QStringList sizeUnits READ sizeUnits NOTIFY lookChanged)
     // What the pointer snaps to: {kind, point}, or empty.
     Q_PROPERTY(QVariantMap hover READ hover NOTIFY hoverChanged)
 
@@ -61,7 +64,15 @@ public:
     // The same page with its layers drawn another way: what is selected stays selected.
     void setScene(std::shared_ptr<const loupe::sheet::Scene> scene) { scene_ = std::move(scene); }
     void setDecimals(int decimals);
-    void setUnit(const QString& unit);
+    void setUnit(const QString& unit, double millimetres);
+    [[nodiscard]] QString sizeUnit() const { return sizeUnit_.isEmpty() ? unit_ : sizeUnit_; }
+    void setSizeUnit(const QString& unit);
+    [[nodiscard]] QStringList sizeUnits() const;
+    // A size in drawing units as it is shown: in the unit for sizes, with the digits that say
+    // something, or with all of them.
+    Q_INVOKABLE QString sizeText(double value, bool exact = false) const;
+    // Sets one ("width", "height", "diameter", "length") from what was typed: "12.5", "1/2 in".
+    Q_INVOKABLE void setSize(const QString& key, const QString& typed);
     [[nodiscard]] QVariantMap measures() const;
     // Dimensions on this page that were at one scale are at another.
     void rescale(double from, double to);
@@ -197,7 +208,7 @@ private:
     [[nodiscard]] std::optional<std::uint32_t> noteAt(Vec at, double tolerance) const;
     [[nodiscard]] const Note* note(std::uint32_t id) const;
     [[nodiscard]] bool visible(const Note& note) const;
-    [[nodiscard]] QString written(double value) const;
+    [[nodiscard]] double perSizeUnit() const; // drawing units in one of the unit for sizes
     void commit(State next);
     void show();
     void apply(const QString& key, const std::function<void(Note&)>& change);
@@ -257,6 +268,8 @@ private:
     int activeNode_{-1};          // whose handles are shown
     QString readout_;
     QString unit_;
+    double millimetres_{1};
+    QString sizeUnit_; // empty: the drawing's
     QString lastKey_;             // what was set last, and when: a slider is one step to undo
     QElapsedTimer lastSet_;
     bool over_{false};            // the pointer is over something selected

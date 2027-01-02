@@ -3622,7 +3622,7 @@ void QmlSmokeTest::whatIsAddedToADrawingHasItsLookInAStripOfItsOwn()
         auto* item = findItemByObjectName(workspace, name);
         if (!item || !item->isVisible() || !item->isEnabled()) return false;
         QCoreApplication::processEvents();
-        QTest::mouseClick(&window, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
+        QTest::mouseClick(&window, Qt::LeftButton, {}, item->mapToScene({item->width() / 2, item->height() / 2}).toPoint());
         QCoreApplication::processEvents();
         return true;
     };
@@ -3698,6 +3698,24 @@ void QmlSmokeTest::whatIsAddedToADrawingHasItsLookInAStripOfItsOwn()
     QVERIFY(std::abs(edit.look().value(QStringLiteral("width")).toDouble() - 90) < 1e-9);
     QVERIFY(item("style-height")->hasActiveFocus());
     QTest::keyClick(&window, Qt::Key_Escape);
+    // None of a long number is cut off, in whatever unit it is shown.
+    const auto fits = [&](const QString& text) {
+        const auto* field = item("style-width");
+        return field->property("text").toString() == text
+            && field->property("contentWidth").toDouble() <= field->width() - field->property("leftPadding").toDouble() - field->property("rightPadding").toDouble();
+    };
+    edit.set(QStringLiteral("width"), 1054.1516);
+    QTRY_VERIFY_WITH_TIMEOUT(fits(QStringLiteral("1054.15")), 2000);
+    window.grabWindow(); // the strip is as wide as it will be
+    QVERIFY(press(QStringLiteral("style-width-unit")));
+    QQuickItem* inches = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((inches = findItemByObjectName(window.contentItem(), QStringLiteral("sizesIn-in"))) != nullptr && inches->isVisible() && inches->height() > 10, 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(!window.grabWindow().isNull() && inches->parentItem() && inches->y() > 20 && inches->y() < 50, 2000);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, inches->mapToScene({inches->width() / 2, inches->height() / 2}).toPoint());
+    QTRY_COMPARE_WITH_TIMEOUT(edit.sizeUnit(), QStringLiteral("in"), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(fits(QStringLiteral("41.502")), 2000);
+    edit.setSizeUnit(QStringLiteral("mm"));
+    // Sizes set one right after the other are one step back.
     edit.undo();
     QTRY_VERIFY_WITH_TIMEOUT(shown("sheetGrip-radius"), 2000);
     const auto dot = item("sheetGrip-radius")->mapToScene({0, 0}).toPoint();

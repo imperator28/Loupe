@@ -232,7 +232,7 @@ Rectangle {
     component SizeField: ThemedTextField {
         id: size
         objectName: "styleSize"
-        readonly property string current: root.look.size === undefined ? "" : String(Number(root.look.size.toPrecision(3)))
+        readonly property string current: root.look.size === undefined ? "" : String(Number(root.look.size.toPrecision(3))).replace(/^0\./, ".")
         theme: root.theme
         width: 44
         height: 24
@@ -262,15 +262,19 @@ Rectangle {
         id: lengthField
         property string key
         readonly property real now: root.look[key] ?? 0
-        readonly property string current: now > 0 ? String(Number(now.toFixed(3))) : ""
+        readonly property string unit: root.look.unit ?? ""
+        // Read again when the unit is another.
+        readonly property string current: now > 0 && unit.length > 0 ? root.edit.sizeText(now) : ""
+        readonly property string exact: now > 0 && unit.length > 0 ? root.edit.sizeText(now, true) : ""
         function use() {
             if (!input.edited) return
             input.edited = false
-            const number = Number(input.text.trim().replace(",", "."))
-            if (number > 0) root.set(key, number)
+            root.edit.setSize(key, input.text)
         }
         visible: now > 0
-        implicitWidth: 104
+        // As wide as its number needs, in steps: it does not twitch while a shape is dragged.
+        implicitWidth: Math.max(84, Math.ceil((digits.advanceWidth + input.leftPadding + input.rightPadding + 6) / 12) * 12)
+        TextMetrics { id: digits; font: input.font; text: input.text.replace(/[0-9]/g, "0") }
         ThemedTextField {
             id: input
             objectName: "style-" + lengthField.key
@@ -278,15 +282,15 @@ Rectangle {
             theme: root.theme
             width: parent.width
             height: 24
-            leftPadding: 6
-            rightPadding: unitLabel.implicitWidth + 9
+            leftPadding: 7
+            rightPadding: unitButton.width + 4
             topPadding: 0
             bottomPadding: 0
             horizontalAlignment: TextInput.AlignRight
             font.features: { "tnum": 1 }
             selectByMouse: true
-            inputMethodHints: Qt.ImhFormattedNumbersOnly
             Accessible.name: lengthField.name
+            Accessible.description: lengthField.exact + " " + lengthField.unit
             text: lengthField.current
             onTextEdited: edited = true
             onActiveFocusChanged: {
@@ -296,15 +300,65 @@ Rectangle {
             }
             onAccepted: { lengthField.use(); root.finished() }
             Keys.onEscapePressed: { edited = false; root.finished() }
-            Label {
-                id: unitLabel
-                anchors.right: parent.right
-                anchors.rightMargin: 6
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.look.unit ?? ""
-                color: root.theme.muted
-                font.pixelSize: root.theme.fontCaption
+            ThemedToolTip {
+                theme: root.theme
+                text: lengthField.exact + " " + lengthField.unit
+                visible: input.hovered && !unitButton.hovered && !input.activeFocus && lengthField.exact !== lengthField.current
             }
+            AbstractButton {
+                id: unitButton
+                objectName: "style-" + lengthField.key + "-unit"
+                anchors.right: parent.right
+                anchors.rightMargin: 2
+                anchors.verticalCenter: parent.verticalCenter
+                width: unitLabel.implicitWidth + 9
+                height: 20
+                hoverEnabled: true
+                focusPolicy: Qt.NoFocus
+                Accessible.name: qsTr("Unit sizes are shown in: %1").arg(lengthField.unit)
+                background: Rectangle { radius: root.theme.radius1; color: unitButton.hovered || units.visible ? root.theme.surface3 : "transparent" }
+                contentItem: Label {
+                    id: unitLabel
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    text: lengthField.unit
+                    color: unitButton.hovered || units.visible ? root.theme.foreground : root.theme.muted
+                    font.pixelSize: root.theme.fontCaption
+                }
+                onClicked: {
+                    // What was typed was meant in the unit it was typed in.
+                    lengthField.use()
+                    units.popup(unitButton, 0, unitButton.height + 4)
+                }
+                ThemedToolTip { theme: root.theme; text: qsTr("Show sizes in mm, in or pt"); visible: unitButton.hovered && !units.visible }
+                ThemedMenu {
+                    id: units
+                    theme: root.theme
+                    implicitWidth: 100
+                    readonly property string own: root.look.unit !== undefined && root.edit.sizeUnits.length > 3 ? root.edit.sizeUnits[0] : ""
+                    onClosed: root.finished()
+                    // The drawing's own first, where it is none of the others.
+                    UnitChoice { name: units.own }
+                    UnitChoice { name: "mm" }
+                    UnitChoice { name: "in" }
+                    UnitChoice { name: "pt" }
+                }
+            }
+        }
+    }
+
+    component UnitChoice: ThemedMenuItem {
+        property string name
+        objectName: "sizesIn-" + name
+        theme: root.theme
+        implicitWidth: 92
+        visible: name.length > 0
+        text: name
+        checkable: true
+        checked: root.look.unit === name
+        onTriggered: {
+            root.edit.sizeUnit = name
+            checked = Qt.binding(() => root.look.unit === name)
         }
     }
 

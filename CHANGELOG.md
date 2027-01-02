@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.1.7-beta.1
+
+A testing build of DXF and DWG drawings, and of renaming, restructuring and setting the datum
+of an assembly for export. Published as a pre-release.
+
+### New
 
 - **DXF and DWG drawings open in their own tab**, flat and ready to measure. A file with several
   sheets lists them as pages (Page Up / Page Down), each showing the model through its own views;
@@ -26,7 +31,8 @@
   afterwards. Each end can be a filled or open arrow, dot, circle, square, diamond or bar (#57).
 - **Exact sizes for what you add**: a shape shows its width and height, diameter or length in the
   drawing's units while you draw it and when it is selected. Type a size to set it, from the
-  corner or point you began at. Measure then works on it as on the rest of the drawing, and a
+  corner or point you began at. Click the unit to see sizes in mm, in or pt; the drawing keeps
+  its own. Measure then works on it as on the rest of the drawing, and a
   result kept in the view follows the shape (#57).
 - **Edit a drawing's layers**: add, rename, recolor, change the line type of and delete one or
   several, choose which one you add to, and move a selection to another. With undo, and written
@@ -47,8 +53,6 @@
 - **Coordinate system on the model**: Section, Datum, Measure and the exploded view's pivot show
   the model's planes, axes and origin, or the selected part's own, to click directly. A plane that
   would miss the part cuts through its middle instead.
-- **Section panel**: symbols with names under them, and one Flip in place of Flip and View
-  opposite side: it keeps the other half, and a view square to the cut turns to go on showing it.
 - **Restructure the assembly tree**: drag rows into a sub-assembly or between rows (a line shows
   where they land and at what level, moving sideways changes the level, and the sub-assembly that
   receives them is outlined), or use Move
@@ -58,6 +62,11 @@
   brings the file's own back (#47).
 - Names, tree and datum are kept per file, never written to the file you opened, and undone with
   Ctrl/⌘+Z like a colour or a material.
+
+### Changed and fixed
+
+- **Section panel**: symbols with names under them, and one Flip in place of Flip and View
+  opposite side: it keeps the other half, and a view square to the cut turns to go on showing it.
 - **Restart to update keeps your work open**: the same windows and tabs come back, each file with
   its view, selection, hidden and transparent parts, section, exploded layout, pinned
   measurements and what was picked for Export and Drawing.
@@ -84,6 +93,13 @@
   tinted (#54), and Flip is a button (#55).
 - **Assembly tree**: Collapse all goes back to the first row, and the tree never rests scrolled
   past its last one (#52).
+
+### Known limitations
+
+- Exported DXF files pass an independent DXF checker; they have not been opened in AutoCAD yet.
+- DXF files older than 2004 have no exact colors: the nearest standard CAD color is written.
+- Restart to update keeps your work when updating from this version on, not to it.
+- The apps are not code-signed, so macOS and Windows warn the first time.
 
 ## v0.1.6
 

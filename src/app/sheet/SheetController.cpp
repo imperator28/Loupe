@@ -425,7 +425,7 @@ void SheetController::finished(const std::shared_ptr<Loaded>& loaded)
         }
     millimetres_ = unitKnown_ ? factor : unit_ == QStringLiteral("in") ? 25.4 : 1;
     measure_.setUnit(unit_, millimetres_, unitKnown_);
-    edit_.setUnit(unit_);
+    edit_.setUnit(unit_, millimetres_);
     setDecimals();
     const auto edits = std::exchange(pendingEdits_, {});
     const auto scales = edits.value(QStringLiteral("scales")).toObject();
@@ -442,6 +442,7 @@ void SheetController::finished(const std::shared_ptr<Loaded>& loaded)
     if (const auto view = state.value(QStringLiteral("view")).toList(); view.size() == 3)
         views_[loaded->page] = {{view[0].toDouble(), view[1].toDouble()}, view[2].toDouble()};
     measure_.restoreState(state.value(QStringLiteral("pins")).toList());
+    edit_.setSizeUnit(state.value(QStringLiteral("sizesIn")).toString());
     emit loadingChanged();
     emit pagesChanged();
     emit unitChanged();
@@ -459,7 +460,7 @@ QVariantMap SheetController::state() const
         if (!shown_.layers[i] && (i < document_->layers.size() || i < layers.size())) hidden += QString::fromStdString(i < document_->layers.size() ? document_->layers[i].name : layers[i].name);
     const auto at = view();
     return {{QStringLiteral("page"), page_}, {QStringLiteral("hidden"), hidden}, {QStringLiteral("view"), QVariantList{at.centre.x, at.centre.y, at.scale}},
-            {QStringLiteral("pins"), measure_.state()}};
+            {QStringLiteral("pins"), measure_.state()}, {QStringLiteral("sizesIn"), edit_.sizeUnit() == unit_ ? QString() : edit_.sizeUnit()}};
 }
 
 void SheetController::restoreState(const QVariantMap& state) { pendingState_ = state; }
@@ -577,7 +578,7 @@ void SheetController::setUnit(const QString& unit)
         millimetres_ = known.millimetres;
         unitKnown_ = true;
         measure_.setUnit(unit_, millimetres_, unitKnown_);
-        edit_.setUnit(unit_);
+        edit_.setUnit(unit_, millimetres_);
         setDecimals();
         emit unitChanged();
         emit unitChosen(unit);

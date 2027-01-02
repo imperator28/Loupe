@@ -5,6 +5,7 @@
 #include <QFontDatabase>
 #include <QJsonArray>
 #include <QLocale>
+#include <QRegularExpression>
 
 #include <algorithm>
 #include <cmath>
@@ -148,6 +149,12 @@ constexpr std::array<Vec, 4> kSides{Vec{0, 1}, Vec{1, 0}, Vec{0, -1}, Vec{-1, 0}
 constexpr std::array<const char*, 9> kEnds{"", "none", "arrow", "open", "dot", "ring", "square", "diamond", "bar"};
 bool isSize(const QString& key) { return key == QStringLiteral("width") || key == QStringLiteral("height") || key == QStringLiteral("diameter") || key == QStringLiteral("length"); }
 QString nameOf(const Note::End end) { return QString::fromLatin1(kEnds[static_cast<std::size_t>(end)]); }
+// 0 for one it does not know.
+double millimetresIn(const QString& unit)
+{
+    return unit == QStringLiteral("mm") ? 1 : unit == QStringLiteral("cm") ? 10 : unit == QStringLiteral("m") ? 1000 : unit == QStringLiteral("in") ? 25.4
+         : unit == QStringLiteral("ft") ? 304.8 : unit == QStringLiteral("pt") ? 25.4 / 72 : unit == QStringLiteral("µm") ? 0.001 : 0;
+}
 Note::End endFrom(const QString& name)
 {
     const auto it = std::find_if(kEnds.begin(), kEnds.end(), [&](const char* end) { return name == QLatin1String(end); });
@@ -187,24 +194,67 @@ void SheetEdit::setDecimals(const int decimals)
     emit drawingChanged();
 }
 
-void SheetEdit::setUnit(const QString& unit)
+void SheetEdit::setUnit(const QString& unit, const double millimetres)
 {
     unit_ = unit;
+    millimetres_ = millimetres;
     emit lookChanged();
     emit drawingChanged();
 }
 
-// Without zeros that say nothing.
-QString SheetEdit::written(const double value) const
+void SheetEdit::setSizeUnit(const QString& unit)
 {
-    auto text = QLocale::c().toString(value, 'f', style_.decimals);
-    if (text.contains(QLatin1Char('.')))
-        while (text.endsWith(QLatin1Char('0')) || text.endsWith(QLatin1Char('.'))) {
-            const auto point = text.endsWith(QLatin1Char('.'));
-            text.chop(1);
-            if (point) break;
-        }
+    const auto next = unit == unit_ || millimetresIn(unit) <= 0 ? QString() : unit;
+    if (next == sizeUnit_) return;
+    sizeUnit_ = next;
+    emit lookChanged();
+    emit drawingChanged();
+}
+
+QStringList SheetEdit::sizeUnits() const
+{
+    QStringList units{QStringLiteral("mm"), QStringLiteral("in"), QStringLiteral("pt")};
+    if (!units.contains(unit_)) units.prepend(unit_);
+    return units;
+}
+
+double SheetEdit::perSizeUnit() const { return sizeUnit_.isEmpty() ? 1 : millimetresIn(sizeUnit_) / millimetres_; }
+
+QString SheetEdit::sizeText(const double value, const bool exact) const
+{
+    const auto shown = value / perSizeUnit();
+    if (!std::isfinite(shown)) return {};
+    // Six digits at most, and none finer than anyone reads in that unit; more only where there
+    // would be nothing left of it.
+    const auto unit = sizeUnit();
+    const auto before = shown == 0 ? 0 : static_cast<int>(std::floor(std::log10(std::abs(shown)))) + 1;
+    const auto finest = unit == QStringLiteral("pt") || unit == QStringLiteral("µm") ? 2 : unit == QStringLiteral("mm") ? 3 : 4;
+    const auto places = exact ? 6 : before < 2 - finest ? 2 - before : std::clamp(6 - before, 0, finest);
+    auto text = QLocale::c().toString(shown, 'f', std::min(places, 12));
+    text.remove(QLatin1Char(','));
+    if (text.contains(QLatin1Char('.'))) {
+        while (text.endsWith(QLatin1Char('0'))) text.chop(1);
+        if (text.endsWith(QLatin1Char('.'))) text.chop(1);
+    }
+    if (text.startsWith(QStringLiteral("0."))) text.remove(0, 1);
     return text;
+}
+
+void SheetEdit::setSize(const QString& key, const QString& typed)
+{
+    static const QRegularExpression form(QStringLiteral(R"(^\s*(\d*[.,]?\d*)(?:\s*/\s*(\d+(?:[.,]\d+)?))?\s*(\D*?)\s*$)"));
+    const auto match = form.match(typed);
+    if (!match.hasMatch() || !isSize(key)) return;
+    const auto number = [&](const int part) { return match.captured(part).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(); };
+    auto value = number(1);
+    if (match.hasCaptured(2)) value = number(2) > 0 ? value / number(2) : 0;
+    auto unit = match.captured(3).toLower();
+    if (unit == QStringLiteral("\"")) unit = QStringLiteral("in");
+    if (unit.isEmpty() || unit == sizeUnit()) value *= perSizeUnit();
+    else if (unit == unit_) {} // as it is
+    else if (const auto millimetres = millimetresIn(unit); millimetres > 0) value *= millimetres / millimetres_;
+    else return;
+    set(key, value);
 }
 
 QVariantMap SheetEdit::measures() const
@@ -220,7 +270,7 @@ QVariantMap SheetEdit::measures() const
     if (!shape) return {};
     const auto size = sizeOf(*shape, scaleAt(*scene_, middleOf(*shape)));
     if (!size.any()) return {};
-    const auto text = size.diameter > 0 ? QStringLiteral("Ø ") + written(size.diameter) : size.length > 0 ? written(size.length) : written(size.width) + QStringLiteral(" × ") + written(size.height);
+    const auto text = size.diameter > 0 ? QStringLiteral("Ø ") + sizeText(size.diameter) : size.length > 0 ? sizeText(size.length) : sizeText(size.width) + QStringLiteral(" × ") + sizeText(size.height);
     // Under the lowest of it.
     Vec at = middleOf(*shape);
     if (hasFrame(*shape)) {
@@ -229,7 +279,7 @@ QVariantMap SheetEdit::measures() const
     } else {
         at.y = std::min(shape->a.y, shape->b.y);
     }
-    return {{QStringLiteral("text"), text + QLatin1Char(' ') + unit_}, {QStringLiteral("x"), at.x}, {QStringLiteral("y"), at.y}};
+    return {{QStringLiteral("text"), text + QLatin1Char(' ') + sizeUnit()}, {QStringLiteral("x"), at.x}, {QStringLiteral("y"), at.y}};
 }
 
 void SheetEdit::rescale(const double from, const double to)
@@ -589,7 +639,7 @@ QVariantMap SheetEdit::look() const
     if (scene_ && !typed_ && !selectedNotes_.empty() && selectedEntities_.empty() && std::all_of(of.begin(), of.end(), [&](const Note* n) { return n->kind == of.front()->kind; }))
         size = sizeOf(*of.front(), scaleAt(*scene_, middleOf(*of.front())));
     return {{QStringLiteral("width"), size.width}, {QStringLiteral("height"), size.height}, {QStringLiteral("diameter"), size.diameter}, {QStringLiteral("length"), size.length},
-            {QStringLiteral("unit"), unit_}, {QStringLiteral("hasWords"), any(hasWords)}, {QStringLiteral("hasFill"), any(filling)}, {QStringLiteral("hasStroke"), any(boxed)}, {QStringLiteral("hasColor"), any(inked)},
+            {QStringLiteral("unit"), sizeUnit()}, {QStringLiteral("hasWords"), any(hasWords)}, {QStringLiteral("hasFill"), any(filling)}, {QStringLiteral("hasStroke"), any(boxed)}, {QStringLiteral("hasColor"), any(inked)},
             {QStringLiteral("hasAlign"), any(text)}, {QStringLiteral("hasCorner"), any(cornered)}, {QStringLiteral("hasTurn"), any(cornered) && placed}, {QStringLiteral("hasCurve"), any(isLine)},
             {QStringLiteral("hasOrder"), !selectedNotes_.empty() && !typed_},
             // A line's weight goes with its colour, a box's with its border.
@@ -1297,7 +1347,7 @@ void SheetEdit::reshape(const Pointer& pointer)
             note.wrap *= times;
             if (note.corner > 0) note.corner *= times;
             note.a = fixed + (note.a - fixed) * times;
-            readout_ = written(size);
+            readout_ = sizeText(size);
             break;
         }
         if (note.kind == Note::Kind::Text) {
@@ -1321,11 +1371,11 @@ void SheetEdit::reshape(const Pointer& pointer)
         if (note.kind == Note::Kind::Circle) {
             note.a = centre;
             note.b = centre + Vec{wide / 2, 0};
-            readout_ = QStringLiteral("Ø") + written(wide / scale);
+            readout_ = QStringLiteral("Ø") + sizeText(wide / scale);
         } else {
             note.a = centre - Vec{wide / 2, high / 2};
             note.b = centre + Vec{wide / 2, high / 2};
-            readout_ = written(wide / scale) + QStringLiteral(" × ") + written(high / scale);
+            readout_ = sizeText(wide / scale) + QStringLiteral(" × ") + sizeText(high / scale);
         }
         break;
     }
@@ -1340,7 +1390,7 @@ void SheetEdit::reshape(const Pointer& pointer)
         if (std::abs(degrees) < 1e-9) degrees = 0;
         note.turn = degrees * std::numbers::pi / 180;
         note = moved(note, frame.centre - frameOf(note, style_).centre);
-        readout_ = written(degrees) + QStringLiteral("°");
+        readout_ = sizeText(degrees) + QStringLiteral("°");
         break;
     }
     case Grip::Radius: {
@@ -1361,7 +1411,7 @@ void SheetEdit::reshape(const Pointer& pointer)
         else if (most - radius < 2 * pixel) radius = most;
         else radius = rounded(radius);
         note.corner = radius;
-        readout_ = QStringLiteral("R ") + written(radius / scaleAt(*scene_, frame.centre));
+        readout_ = QStringLiteral("R ") + sizeText(radius / scaleAt(*scene_, frame.centre));
         break;
     }
     case Grip::Place:

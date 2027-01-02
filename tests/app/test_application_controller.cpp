@@ -1158,6 +1158,31 @@ void ApplicationControllerTest::aShapeIsSetToASizeAndMeasured()
         edit.set(QStringLiteral("width"), -4);
         edit.set(QStringLiteral("width"), QStringLiteral("wide"));
         QVERIFY(close(look("width"), 120));
+
+        // Shown with the digits that say something, in another unit if that is asked for. The
+        // drawing and what is measured on it stay in theirs.
+        QCOMPARE(sheet.unit(), QStringLiteral("mm"));
+        const std::pair<double, const char*> written[]{{1054.1516, "1054.15"}, {27.0758, "27.076"}, {0.5, ".5"}, {60, "60"}, {100.5, "100.5"}, {0.00042, ".00042"}, {12345678, "12345678"}};
+        for (const auto& [value, text] : written) QCOMPARE(edit.sizeText(value), QLatin1String(text));
+        QCOMPARE(edit.sizeText(1054.1516, true), QStringLiteral("1054.1516"));
+        QCOMPARE(edit.sizeUnits(), (QStringList{QStringLiteral("mm"), QStringLiteral("in"), QStringLiteral("pt")}));
+        edit.setSizeUnit(QStringLiteral("in"));
+        QCOMPARE(edit.sizeText(12.7), QStringLiteral(".5"));
+        QCOMPARE(edit.measures().value(QStringLiteral("text")).toString(), QStringLiteral("4.7244 × 2.372 in"));
+        QVERIFY(close(look("width"), 120));
+        edit.setSize(QStringLiteral("width"), QStringLiteral("1/2"));
+        QVERIFY(close(look("width"), 12.7));
+        edit.setSize(QStringLiteral("width"), QStringLiteral(" 72 pt"));
+        QVERIFY(close(look("width"), 25.4));
+        edit.setSize(QStringLiteral("width"), QStringLiteral("12 parsecs"));
+        edit.setSize(QStringLiteral("width"), QStringLiteral("1/0"));
+        QVERIFY(close(look("width"), 25.4));
+        edit.setSize(QStringLiteral("width"), QStringLiteral("120,0 mm"));
+        QVERIFY(close(look("width"), 120));
+        edit.setSizeUnit(QStringLiteral("pt"));
+        QCOMPARE(edit.sizeText(25.4), QStringLiteral("72"));
+        QCOMPARE(sheet.unit(), QStringLiteral("mm"));
+
         // At the drawing's scale.
         sheet.setScale(0.5);
         QVERIFY(close(look("width"), 240));
@@ -1226,6 +1251,8 @@ void ApplicationControllerTest::aShapeIsSetToASizeAndMeasured()
     QTRY_VERIFY_WITH_TIMEOUT(again.documentState() == loupe::app::DocumentState::SheetReady, 10'000);
     again.sheet().setPage(0);
     QCOMPARE(again.sheet().edit().notes().size(), std::size_t{1});
+    QCOMPARE(again.sheet().edit().sizeUnit(), QStringLiteral("pt"));
+    QCOMPARE(again.sheet().unit(), QStringLiteral("mm"));
     QCOMPARE(again.sheet().measure().pinnedResults().size(), 1);
     QCOMPARE(again.sheet().measure().pinnedResults().front().toMap().value(QStringLiteral("text")).toString(), QStringLiteral("90 mm"));
 }
