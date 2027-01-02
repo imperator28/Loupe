@@ -2,6 +2,7 @@
 
 #include "core/sheet/SheetDocument.h"
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -30,6 +31,9 @@ struct Item final {
     Box box;
 };
 
+// A text's outline, turned with it: from where its first line starts, around.
+using Quad = std::array<Vec, 4>;
+
 struct Scene final {
     std::shared_ptr<const Document> document;
     std::size_t page{};
@@ -37,6 +41,7 @@ struct Scene final {
     std::vector<Prim> prims;
     std::vector<Spline> splines;
     std::vector<Text> texts;
+    std::vector<Quad> textQuads; // by text, as laid out with the fonts there are; empty: guessed
     std::vector<Fill> fills;
     Box box;
     // How many times its size what is on the page is drawn, and what the model is that a sheet's
@@ -58,6 +63,10 @@ struct Scene final {
 [[nodiscard]] double scaleAt(const Scene& scene, Vec at);
 // That view itself, or -1.
 [[nodiscard]] std::int32_t viewAt(const Scene& scene, Vec at);
+// What the words cover once laid out, which only the view knows: where they are found and how
+// far what they are in goes follow from it.
+void setTextQuads(Scene& scene, std::vector<Quad> quads);
+[[nodiscard]] Quad textQuad(const Scene& scene, const Prim& prim);
 [[nodiscard]] Box primBox(const Scene& scene, const Prim& prim);
 // A curve's points close enough together that no gap to it exceeds `tolerance`.
 void flatten(const Scene& scene, const Prim& prim, double tolerance, std::vector<Vec>& out);

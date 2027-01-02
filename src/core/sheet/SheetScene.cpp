@@ -20,6 +20,19 @@ struct Inherited final {
     std::uint32_t fileLayer{};
 };
 
+void setBoxes(Scene& scene)
+{
+    const auto& d = *scene.document;
+    scene.entityBoxes.assign(d.entities.size(), {});
+    scene.box = {};
+    for (const auto& item : scene.items) {
+        scene.entityBoxes[item.entity].add(item.box);
+        if (item.layer >= d.layers.size() || !d.layers[item.layer].frozen) scene.box.add(item.box);
+    }
+    if (!scene.box.valid())
+        for (const auto& item : scene.items) scene.box.add(item.box);
+}
+
 class Builder final {
 public:
     Builder(Scene& scene, const Document& document, const LayerEdits& edits)
@@ -42,12 +55,7 @@ public:
         }
         view_ = -1;
         addAll(page, nullptr);
-        s_.entityBoxes.resize(d_.entities.size());
-        for (const auto& item : s_.items) s_.entityBoxes[item.entity].add(item.box);
-        for (const auto& item : s_.items)
-            if (item.layer >= d_.layers.size() || !d_.layers[item.layer].frozen) s_.box.add(item.box);
-        if (!s_.box.valid())
-            for (const auto& item : s_.items) s_.box.add(item.box);
+        setBoxes(s_);
     }
 
 private:
@@ -227,9 +235,9 @@ bool inside(const std::vector<Vec>& loop, Vec p)
     return in;
 }
 
-Box textBox(const Text& text)
+Quad guessedQuad(const Text& text)
 {
-    // Close enough to find it by: the letters themselves are laid out by the view.
+    // Until the letters themselves are laid out by the view.
     std::size_t longest = 0;
     std::size_t current = 0;
     int lines = 1;
@@ -262,12 +270,42 @@ Box textBox(const Text& text)
     const auto height = text.height * (1 + (lines - 1) * 1.67 * text.lineSpacing);
     const auto x = -width * text.horizontal / 2;
     const auto y = text.vertical == 3 ? text.height * 0 - height : text.vertical == 2 ? -height / 2 : 0;
-    Box box;
-    for (const auto& corner : {Vec{x, y}, Vec{x + width, y}, Vec{x + width, y + height}, Vec{x, y + height}}) box.add(text.frame.point(corner));
-    return box;
+    return {text.frame.point({x, y}), text.frame.point({x + width, y}), text.frame.point({x + width, y + height}), text.frame.point({x, y + height})};
+}
+
+// How far outside it a point is.
+double distanceTo(const Quad& quad, const Vec at)
+{
+    if (inside({quad.begin(), quad.end()}, at)) return 0;
+    auto nearest = std::numeric_limits<double>::infinity();
+    if (length(quad[2] - quad[0]) <= 0) return nearest; // no words
+    for (std::size_t i = 0; i < quad.size(); ++i) nearest = std::min(nearest, length(nearestOnSegment(quad[i], quad[(i + 1) % quad.size()], at) - at));
+    return nearest;
 }
 
 } // namespace
+
+Quad textQuad(const Scene& scene, const Prim& prim) { return prim.index < scene.textQuads.size() ? scene.textQuads[prim.index] : guessedQuad(scene.texts[prim.index]); }
+
+void setTextQuads(Scene& scene, std::vector<Quad> quads)
+{
+    scene.textQuads = std::move(quads);
+    for (auto& item : scene.items) {
+        const auto end = item.first + item.count;
+        auto words = false;
+        for (auto p = item.first; p < end && !words; ++p) words = scene.prims[p].kind == Prim::Kind::Text;
+        if (!words) continue;
+        Box box;
+        for (auto p = item.first; p < end; ++p) box.add(primBox(scene, scene.prims[p]));
+        if (item.view >= 0) {
+            const auto& window = scene.document->viewports[static_cast<std::size_t>(item.view)].window;
+            if (!box.intersects(window)) continue;
+            box = box.within(window);
+        }
+        item.box = box;
+    }
+    setBoxes(scene);
+}
 
 Scene buildScene(std::shared_ptr<const Document> document)
 {
@@ -311,7 +349,9 @@ Box primBox(const Scene& scene, const Prim& prim)
         for (int i = 0; i <= steps; ++i) box.add(curve.at(curve.first() + (curve.last() - curve.first()) * i / steps));
         break;
     }
-    case Prim::Kind::Text: box = textBox(scene.texts[prim.index]); break;
+    case Prim::Kind::Text:
+        for (const auto& corner : textQuad(scene, prim)) box.add(corner);
+        break;
     case Prim::Kind::Fill:
         for (const auto& loop : scene.fills[prim.index].loops)
             for (const auto& p : loop) box.add(p);
@@ -648,10 +688,8 @@ Mesh buildMesh(const Scene& scene, const Shown& shown, const MeshOptions& option
                     mesh.textItems.push_back(static_cast<std::uint32_t>(index));
                 } else if (height > 0.6) {
                     // Too small to read: a grey bar where the words are.
-                    const auto box = textBox(text);
-                    const auto middle = Vec{(box.minX + box.maxX) / 2, (box.minY + box.maxY) / 2};
-                    const auto half = unit(text.frame.u) * (std::max(box.width(), box.height()) / 2);
-                    segment(middle - half, middle + half, static_cast<float>(std::max(1.0, height * 0.5)), 0, (rgba & 0x00FFFFFFu) | 0x50000000u);
+                    const auto quad = textQuad(scene, prim);
+                    segment((quad[0] + quad[3]) * 0.5, (quad[1] + quad[2]) * 0.5, static_cast<float>(std::max(1.0, height * 0.5)), 0, (rgba & 0x00FFFFFFu) | 0x50000000u);
                 }
                 break;
             }
@@ -781,10 +819,13 @@ std::optional<Hit> pick(const Scene& scene, const Shown& shown, Vec at, double t
                 continue;
             }
             if (prim.kind == Prim::Kind::Text) {
-                const auto box = primBox(scene, prim);
-                if (at.x >= box.minX && at.x <= box.maxX && at.y >= box.minY && at.y <= box.maxY && (!best || bestScore > tolerance * 0.6)) {
-                    best = Hit{static_cast<std::uint32_t>(i), p, at, tolerance * 0.6};
-                    bestScore = tolerance * 0.6;
+                // Anywhere among the words, or just beside them: a line has to be nearer than that.
+                // Of two texts, the one on top.
+                const auto distance = distanceTo(textQuad(scene, prim), at);
+                const auto score = tolerance * 0.6 + distance;
+                if (distance <= tolerance * 0.3 && (!best || score <= bestScore)) {
+                    best = Hit{static_cast<std::uint32_t>(i), p, at, score};
+                    bestScore = score;
                 }
                 continue;
             }

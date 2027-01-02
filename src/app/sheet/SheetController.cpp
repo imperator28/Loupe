@@ -36,6 +36,7 @@ std::shared_ptr<PageScene> scenePage(const std::shared_ptr<const Document>& docu
     auto result = std::make_shared<PageScene>();
     result->scene = buildScene(document, static_cast<std::size_t>(page), layers);
     const auto& scene = result->scene;
+    std::vector<Quad> quads(scene.texts.size()); // nothing where nothing is drawn
     for (std::uint32_t i = 0; i < scene.items.size(); ++i) {
         const auto& item = scene.items[i];
         for (auto p = item.first; p < item.first + item.count; ++p) {
@@ -43,9 +44,12 @@ std::shared_ptr<PageScene> scenePage(const std::shared_ptr<const Document>& docu
             const auto& text = scene.texts[scene.prims[p].index];
             // As with everything else, a view on a sheet shows nothing outside itself.
             if (item.view >= 0 && !document->viewports[static_cast<std::size_t>(item.view)].window.contains(text.frame.origin)) continue;
-            for (auto& piece : layOut(*document, text)) result->words.push_back({i, std::move(piece)});
+            auto pieces = layOut(*document, text);
+            quads[scene.prims[p].index] = quadOf(text, pieces);
+            for (auto& piece : pieces) result->words.push_back({i, std::move(piece)});
         }
     }
+    setTextQuads(result->scene, std::move(quads));
     return result;
 }
 
@@ -523,6 +527,7 @@ void SheetController::showLayers()
     auto next = std::make_shared<PageScene>();
     next->scene = buildScene(document_, static_cast<std::size_t>(page_), layersDrawn_);
     next->words = current_->words;
+    setTextQuads(next->scene, current_->scene.textQuads);
     scenes_.clear();
     scenes_[page_] = next;
     current_ = std::move(next);

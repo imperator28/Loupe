@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A drawing opens to be looked at**: nothing lights up or is measured until Measure is turned
+  on, from the toolbar or with M. Escape lets go of what is picked, then turns it off (#57).
+- **Text in a drawing is selected where it is drawn**: click areas were guessed from the number
+  of letters, so the end of some words did not respond and others took clicks meant for their
+  neighbour. The frame around selected text now turns with it (#57).
 - **What's New**: the release names and the dot for a new one sit in the middle of their row,
   with the same space on both sides.
 

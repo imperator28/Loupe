@@ -451,6 +451,25 @@ std::vector<TextPiece> layOut(const Document& document, const Text& text)
     return pieces;
 }
 
+loupe::sheet::Quad quadOf(const Text& text, const std::vector<TextPiece>& pieces)
+{
+    const auto& frame = text.frame;
+    const auto across = frame.u.x * frame.v.y - frame.u.y * frame.v.x;
+    loupe::sheet::Box box; // as the text lies
+    if (std::abs(across) > 1e-18)
+        for (const auto& piece : pieces) {
+            const auto width = QFontMetricsF(piece.font).horizontalAdvance(piece.text);
+            const auto capitals = capitalHeight(piece.font);
+            // With what reaches over the capitals and below the line.
+            for (const auto& corner : {Vec{0, capitals * 0.3}, Vec{width, capitals * 0.3}, Vec{width, capitals * -1.1}, Vec{0, capitals * -1.1}}) {
+                const auto d = piece.placed.point(corner) - frame.origin;
+                box.add(Vec{(d.x * frame.v.y - d.y * frame.v.x) / across, (frame.u.x * d.y - frame.u.y * d.x) / across});
+            }
+        }
+    if (!box.valid()) return {frame.origin, frame.origin, frame.origin, frame.origin};
+    return {frame.point({box.minX, box.minY}), frame.point({box.maxX, box.minY}), frame.point({box.maxX, box.maxY}), frame.point({box.minX, box.maxY})};
+}
+
 QString plainText(const Document& document, const Text& text)
 {
     QStringList result;

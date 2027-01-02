@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QColor>
 #include <QFile>
+#include <QFontMetricsF>
 #include <QTemporaryDir>
 #include <QPointer>
 #include <QSet>
@@ -49,6 +50,7 @@ private slots:
     void aDrawingOpensPageByPageAndComesBackAsItWas_data();
     void aDrawingOpensPageByPageAndComesBackAsItWas();
     void whatIsPickedInADrawingIsMeasuredAsInAModel();
+    void wordsInADrawingAreFoundWhereTheyAreDrawn();
     void aDrawingIsEditedKeptAndExported();
     void whatIsAddedToADrawingIsShapedByItsHandles();
     void aLineIsBuiltPointByPoint();
@@ -766,6 +768,41 @@ void ApplicationControllerTest::whatIsPickedInADrawingIsMeasuredAsInAModel()
     QCOMPARE(pins.size(), 1);
     const auto kept = pins.first().toMap().value(QStringLiteral("text")).toString();
     QVERIFY2(std::abs(kept.section(QLatin1Char(' '), 0, 0).toDouble() - (one + 50 * std::numbers::pi) / 4) < 0.01, qPrintable(kept));
+}
+
+void ApplicationControllerTest::wordsInADrawingAreFoundWhereTheyAreDrawn()
+{
+    // Words whose size does not follow from how many letters the file has for them: narrow
+    // ones, ones made larger on the way, Chinese, and turned ones; two close together.
+    QTemporaryDir directory;
+    const auto path = directory.filePath(QStringLiteral("words.dxf"));
+    const auto words = [](const QByteArray& x, const QByteArray& y, const QByteArray& turn, const QByteArray& text) {
+        return QByteArray("0\nMTEXT\n8\n0\n10\n" + x + "\n20\n" + y + "\n40\n5\n71\n1\n50\n" + turn + "\n1\n" + text + "\n");
+    };
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("0\nSECTION\n2\nENTITIES\n" + words("0", "0", "0", "illi illi illi illi") + words("0", "-100", "0", "{\\H3x;WIDE}")
+               + words("0", "-60", "0", "\\U+4E2D\\U+6587\\U+6CE8\\U+89E3") + words("100", "-60", "45", "Turned with its line") + "0\nENDSEC\n0\nEOF\n");
+    file.close();
+    loupe::app::sheet::SheetController sheet;
+    sheet.open(path);
+    QTRY_VERIFY_WITH_TIMEOUT(sheet.ready(), 5000);
+    const auto page = sheet.current();
+    const auto& scene = page->scene;
+    QCOMPARE(page->words.size(), std::size_t{4});
+    for (const auto& word : page->words) {
+        const QFontMetricsF metrics(word.piece.font);
+        const auto width = metrics.horizontalAdvance(word.piece.text);
+        const auto spot = [&](const double along) { return word.piece.placed.point({width * along, -metrics.capHeight() / 2}); };
+        for (const auto along : {0.02, 0.5, 0.98}) {
+            const auto hit = loupe::sheet::pick(scene, sheet.shown(), spot(along), 0.5, true);
+            QVERIFY2(hit && hit->item == word.item, qPrintable(QStringLiteral("%1 at %2").arg(word.piece.text).arg(along)));
+        }
+        // Beyond its end, and above the middle of it, is none of it: a turned one has no more
+        // room around it than a level one.
+        for (const auto at : {spot(1.15), word.piece.placed.point({width / 2, -metrics.capHeight() * 2.2})})
+            QVERIFY2(!loupe::sheet::pick(scene, sheet.shown(), at, 0.5, true), qPrintable(word.piece.text));
+    }
 }
 
 void ApplicationControllerTest::aDrawingIsEditedKeptAndExported()

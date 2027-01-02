@@ -6,7 +6,7 @@ import Loupe.App
 import "../inspect"
 
 // A DXF or DWG, flat: its pages and layers where a model has its tree, and the drawing beside
-// them, ready to measure. Nothing of the 3D tools is here, since there is no model.
+// them, to look at; Measure and Edit are turned on. Nothing of the 3D tools is here, since there is no model.
 Item {
     id: root
 
@@ -21,7 +21,7 @@ Item {
     readonly property bool typing: edit !== null && edit.typing.text !== undefined
     // The Capture or the Export PDF window: "capture", "pdf" or neither.
     property string sending: ""
-    // The Measure window: opens with the first thing measured, or from the toolbar.
+    // Measure is on, with its window: from the toolbar or M. Until then a click picks nothing.
     property bool measuring: false
     readonly property bool failed: controller && !sheet.loading && !sheet.ready && controller.errorMessage.length > 0
 
@@ -38,6 +38,7 @@ Item {
 
     // Wherever the focus is, but for text being typed.
     Shortcut { sequence: "F"; enabled: root.inUse && !root.typing; onActivated: view.fit() }
+    Shortcut { sequence: "M"; enabled: root.inUse && !root.editing; onActivated: root.toggleMeasuring() }
     Shortcut { sequence: "PgUp"; enabled: root.inUse && !root.typing; onActivated: root.stepPage(-1) }
     Shortcut { sequence: "PgDown"; enabled: root.inUse && !root.typing; onActivated: root.stepPage(1) }
     Shortcut { sequences: [StandardKey.Undo]; enabled: root.inUse && !root.typing && root.edit.canUndo; onActivated: root.edit.undo() }
@@ -93,19 +94,20 @@ Item {
             if (ok) noticeTimer.restart(); else noticeTimer.stop()
         }
         function onPageChanged() { scaleRow.asking = false }
+        // Another file is looked at first, too.
+        function onOpened() { root.stopMeasuring() }
     }
 
-    Connections {
-        target: root.measure
-        function onChanged() {
-            if (root.measure.pickedEntities.length > 0 || root.measure.resultText.length > 0) {
-                root.sending = ""
-                root.measuring = true
-            }
-        }
+    function startMeasuring() {
+        edit.active = false
+        sending = ""
+        measuring = true
+        view.forceActiveFocus()
     }
+    function toggleMeasuring() { if (measuring) stopMeasuring(); else startMeasuring() }
     function stopMeasuring() {
         measuring = false
+        scaleRow.asking = false
         measure.setModeName("auto")
         measure.clearPicks()
     }
@@ -302,7 +304,8 @@ Item {
                         Accessible.name: qsTr("Scale this page is drawn at")
                         onActivated: function(index) {
                             scaleRow.asking = index === scaleRow.steps.length
-                            if (!scaleRow.asking) root.sheet.scale = scaleRow.steps[index]
+                            if (scaleRow.asking) root.startMeasuring()
+                            else root.sheet.scale = scaleRow.steps[index]
                         }
                     }
                 }
@@ -399,6 +402,8 @@ Item {
                     for (const key of root.theme.measureColorKeys) colors[key] = root.theme.measureColor(key)
                     return colors
                 }
+                measuring: root.measuring && !root.editing
+                onMeasuringDone: root.stopMeasuring()
                 focus: true
                 Accessible.name: qsTr("Drawing")
                 onPageStepRequested: function(by) { root.stepPage(by) }
@@ -642,8 +647,9 @@ Item {
                             objectName: "sheetMeasure"
                             glyph: "toolbarMeasure"
                             text: qsTr("Measure")
+                            hint: qsTr("Click edges and points for lengths, radii, angles and areas (M)")
                             lit: root.measuring
-                            onClicked: if (root.measuring) root.stopMeasuring(); else { root.sending = ""; root.measuring = true }
+                            onClicked: root.toggleMeasuring()
                         }
                         DockButton {
                             objectName: "sheetEdit"

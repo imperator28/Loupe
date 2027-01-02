@@ -369,6 +369,14 @@ void SheetView::notesMoved()
     update();
 }
 
+void SheetView::setMeasuring(const bool measuring)
+{
+    if (measuring_ == measuring) return;
+    measuring_ = measuring;
+    if (!measuring && sheet_) sheet_->measure().hoverNothing();
+    emit measuringChanged();
+}
+
 void SheetView::showCursor()
 {
     const auto shape = editing() ? sheet_->edit().cursor() : Qt::ArrowCursor;
@@ -607,8 +615,12 @@ Mesh SheetView::markMesh() const
                 for (auto p = item.first; p < item.first + item.count; ++p) {
                     const auto& prim = scene.prims[p];
                     if (prim.kind == Prim::Kind::Text) {
-                        const auto box = primBox(scene, prim).grown(2 / scale_);
-                        path({{box.minX, box.minY}, {box.maxX, box.minY}, {box.maxX, box.maxY}, {box.minX, box.maxY}, {box.minX, box.minY}}, 1.5, color);
+                        // Turned with the words.
+                        auto quad = textQuad(scene, prim);
+                        const auto along = unit(quad[1] - quad[0]) * (2 / scale_);
+                        const auto up = unit(quad[3] - quad[0]) * (2 / scale_);
+                        quad = {quad[0] - along - up, quad[1] + along - up, quad[2] + along + up, quad[3] - along + up};
+                        path({quad[0], quad[1], quad[2], quad[3], quad[0]}, 1.5, color);
                         continue;
                     }
                     points.clear();
@@ -870,7 +882,7 @@ void SheetView::mouseReleaseEvent(QMouseEvent* event)
     if (pressed_ == Qt::LeftButton && editing()) {
         if (scale_ > 0) sheet_->edit().release(pointerAt(event->position(), event->modifiers()));
         showCursor();
-    } else if (pressed_ == Qt::LeftButton && !dragged_ && sheet_ && scale_ > 0) {
+    } else if (pressed_ == Qt::LeftButton && !dragged_ && measuring_ && sheet_ && scale_ > 0) {
         const auto adds = event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier);
         sheet_->measure().clickAt(drawingAt(event->position()), kReach / scale_, adds != 0);
     }
@@ -889,7 +901,7 @@ void SheetView::hoverMoveEvent(QHoverEvent* event)
         sheet_->edit().move(pointerAt(event->position(), event->modifiers()), false);
         showCursor();
     }
-    else if (sheet_ && scale_ > 0 && pressed_ == Qt::NoButton) sheet_->measure().hoverAt(drawingAt(event->position()), kReach / scale_);
+    else if (measuring_ && sheet_ && scale_ > 0 && pressed_ == Qt::NoButton) sheet_->measure().hoverAt(drawingAt(event->position()), kReach / scale_);
 }
 
 void SheetView::hoverLeaveEvent(QHoverEvent*)
@@ -953,7 +965,9 @@ void SheetView::keyPressEvent(QKeyEvent* event)
     }
     switch (event->key()) {
     case Qt::Key_Escape:
-        if (sheet_) sheet_->measure().clearPicks();
+        if (!sheet_ || !measuring_) break;
+        if (sheet_->measure().picks().empty()) emit measuringDone();
+        else sheet_->measure().clearPicks();
         break;
     case Qt::Key_F:
     case Qt::Key_Home: fit(); break;

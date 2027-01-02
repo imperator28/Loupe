@@ -32,6 +32,8 @@ class SheetView : public QQuickItem {
     Q_PROPERTY(int revision READ revision NOTIFY markPositionChanged)
     // The selection's handles on screen: {kind, index, x, y, turn, lit}.
     Q_PROPERTY(QVariantList grips READ grips NOTIFY gripsChanged)
+    // Whether the pointer picks what to measure. Off, a drawing is only looked at.
+    Q_PROPERTY(bool measuring READ measuring WRITE setMeasuring NOTIFY measuringChanged)
     // Drawn at least once since the page was shown.
     Q_PROPERTY(bool drawn READ drawn NOTIFY drawnChanged)
 
@@ -52,6 +54,8 @@ public:
     [[nodiscard]] double pixelsPerUnit() const noexcept { return scale_; }
     [[nodiscard]] QVariantList grips() const;
     [[nodiscard]] bool drawn() const noexcept { return drawn_; }
+    [[nodiscard]] bool measuring() const noexcept { return measuring_; }
+    void setMeasuring(bool measuring);
 
     Q_INVOKABLE void fit();
     Q_INVOKABLE void zoomBy(double factor);
@@ -65,6 +69,9 @@ signals:
     void colorsChanged();
     void markPositionChanged();
     void drawnChanged();
+    void measuringChanged();
+    // Escape with nothing picked: Measure is done.
+    void measuringDone();
     void gripsChanged();
     void pageStepRequested(int by);
 
@@ -129,6 +136,7 @@ private:
     QColor ink_{Qt::black};
     QColor accent_{Qt::blue};
     QColor measureColor_{Qt::darkYellow};
+    bool measuring_{false};
     QVariantMap pinColors_;
 };
 

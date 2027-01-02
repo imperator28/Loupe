@@ -24,6 +24,8 @@ struct TextPiece final {
 inline constexpr int kPiecePixels = 48;
 
 [[nodiscard]] std::vector<TextPiece> layOut(const loupe::sheet::Document& document, const loupe::sheet::Text& text);
+// What they cover, turned with the text.
+[[nodiscard]] loupe::sheet::Quad quadOf(const loupe::sheet::Text& text, const std::vector<TextPiece>& pieces);
 // The same words without any formatting, one line per line.
 [[nodiscard]] QString plainText(const loupe::sheet::Document& document, const loupe::sheet::Text& text);
 

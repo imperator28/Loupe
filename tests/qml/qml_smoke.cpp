@@ -3432,6 +3432,7 @@ void QmlSmokeTest::aDrawingIsShownFlatAndMeasuredWhereItIsClicked()
     workspace->setParentItem(window.contentItem());
     workspace->setSize({1100, 700});
     window.show();
+    window.requestActivate();
     QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
 
     controller.openFile(QUrl::fromLocalFile(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf")));
@@ -3463,6 +3464,24 @@ void QmlSmokeTest::aDrawingIsShownFlatAndMeasuredWhereItIsClicked()
     QTRY_VERIFY_WITH_TIMEOUT(edgeDrawn(rim.x(), rim.y()), 3000);
     QVERIFY(!edgeDrawn(150, 60));
 
+    // A drawing opens to be looked at: nothing lights up under the pointer and a click picks
+    // nothing until Measure is on.
+    auto* measureWindow = findItemByObjectName(workspace, QStringLiteral("sheetMeasureWindow"));
+    QVERIFY(measureWindow != nullptr);
+    QVERIFY(!measureWindow->property("shown").toBool() && !view->measuring());
+    QTest::mouseMove(&window, at(rim.x() - 3, rim.y()));
+    QTest::mouseMove(&window, at(rim.x(), rim.y()));
+    QCoreApplication::processEvents();
+    QVERIFY(sheet.measure().hover().isEmpty());
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(rim.x(), rim.y()));
+    QVERIFY(value().isEmpty() && sheet.measure().picks().empty() && !measureWindow->property("shown").toBool());
+
+    // M, as on a model.
+    QTest::keyClick(&window, Qt::Key_M);
+    QTRY_VERIFY_WITH_TIMEOUT(measureWindow->property("shown").toBool() && view->measuring(), 2000);
+    QTest::mouseMove(&window, at(rim.x() - 3, rim.y()));
+    QTest::mouseMove(&window, at(rim.x(), rim.y()));
+    QTRY_VERIFY_WITH_TIMEOUT(!sheet.measure().hover().isEmpty(), 2000);
     QTest::mouseClick(&window, Qt::LeftButton, {}, at(rim.x(), rim.y()));
     QVERIFY2(value().contains(QStringLiteral("20 mm")), qPrintable(value()));
     auto* tag = findItemByObjectName(workspace, QStringLiteral("sheetTag"));
@@ -3498,6 +3517,13 @@ void QmlSmokeTest::aDrawingIsShownFlatAndMeasuredWhereItIsClicked()
     QTRY_VERIFY_WITH_TIMEOUT(!edgeDrawn(rim.x(), rim.y()), 3000);
     QTest::mouseClick(&window, Qt::LeftButton, {}, at(rim.x(), rim.y()));
     QVERIFY2(!value().contains(QStringLiteral("20 mm")), qPrintable(value()));
+
+    // Escape lets go of what is picked, then of Measure.
+    QTest::keyClick(&window, Qt::Key_Escape);
+    QVERIFY(value().isEmpty() && view->measuring());
+    QTest::keyClick(&window, Qt::Key_Escape);
+    QVERIFY(!view->measuring() && !measureWindow->property("shown").toBool());
+    QVERIFY(sheet.measure().hover().isEmpty());
 
     // Pages, by key and by row.
     QTest::keyClick(&window, Qt::Key_PageDown);
@@ -3598,8 +3624,11 @@ void QmlSmokeTest::aDrawingIsEditedFromItsToolbar()
 
     QVERIFY(press(QStringLiteral("sheetDone")));
     QVERIFY(!edit.active());
-    // What was added stays in the view, and Measure works again.
+    // What was added stays in the view; a click picks nothing until Measure is on.
     QTRY_VERIFY_WITH_TIMEOUT(redNear(middle.x(), middle.y()), 3000);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(60 + 25 * 0.6, 60 + 25 * 0.8));
+    QVERIFY(sheet.measure().picks().empty());
+    QVERIFY(press(QStringLiteral("sheetMeasure")));
     QTest::mouseClick(&window, Qt::LeftButton, {}, at(60 + 25 * 0.6, 60 + 25 * 0.8));
     QVERIFY(sheet.measure().valueText().contains(QStringLiteral("50")));
 }
