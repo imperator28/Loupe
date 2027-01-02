@@ -404,13 +404,20 @@ Item {
     readonly property Item coordinateSystem: systemOverlay
     readonly property QtObject cameraNavigation: navigation
     property bool sectionToolActive: false
+    // Section's planes and axes over the model: there to choose from, and out of the way of the
+    // cut once one is chosen, until the tool's switch shows them or the section is turned off.
+    property bool sectionSystemShown: true
+    Connections {
+        target: root.controller ? root.controller.section : null
+        function onChanged() { if (!root.controller.section.enabled) root.sectionSystemShown = true }
+    }
     // Measure from the coordinate system's planes, axes and origin too.
     property bool measureFromSystem: false
     readonly property var systemAccepts: {
         if (presentationOnly || !controller || handleDrag) return []
         if (pickingPivot) return pivotPickPurpose === "datumOrigin" || pivotPickPurpose === "pivot" ? ["origin"]
                                : pivotPickPurpose === "datumAxis" ? ["axis"] : pivotPickPurpose === "datumPlane" ? ["plane"] : []
-        if (sectionToolActive || sectionPlanePicking) return ["plane", "axis"]
+        if (sectionPlanePicking || (sectionToolActive && sectionSystemShown)) return ["plane", "axis"]
         if (!measurementActive || !measureFromSystem) return []
         const mode = controller.measurement.mode
         return mode === 0 ? ["origin", "axis"] : mode === 2 ? ["plane", "axis"] : mode === 4 ? ["axis", "plane"] : []
@@ -457,6 +464,7 @@ Item {
             controller.sectionAlongPlane(system.axisOf(system.frame, axis), system.frame.origin, system.planeLabel(axis))
         }
         section.position = offset
+        sectionSystemShown = false
     }
     // Flip keeps the other half; a view square to the cut turns with it, to go on showing it.
     function flipSection() {
@@ -2422,6 +2430,7 @@ Item {
             return false
         }
         if (!root.measurementActive) showHoverTopology(null)
+        root.sectionSystemShown = false
         return true
     }
 

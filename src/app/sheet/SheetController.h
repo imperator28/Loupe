@@ -147,8 +147,8 @@ public:
     // What is shown; `paper` as for writePdf().
     Q_INVOKABLE void exportPdf(const QUrl& to, bool allPages, const QString& paper);
     // A picture on a transparent background: of a part of the page, or with no width all of
-    // it. To the clipboard when `to` is empty.
-    Q_INVOKABLE void capturePicture(const QUrl& to, double x, double y, double width, double height, double viewPixels, const QString& lines);
+    // it. To the clipboard when `to` is empty. `format`: "png", or "svg" or "pdf" for lines.
+    Q_INVOKABLE void capturePicture(const QUrl& to, double x, double y, double width, double height, double viewPixels, const QString& lines, const QString& format = QStringLiteral("png"));
 
     // What is done to this file, to be kept with it, and given back before opened().
     [[nodiscard]] QJsonObject edits() const;

@@ -118,6 +118,15 @@ Rectangle {
             color: root.subduedForeground
             font.pixelSize: root.theme ? root.theme.fontCaption : 11
         }
+        ThemedSwitch {
+            objectName: "sectionSystemSwitch"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: root.viewport !== null
+            text: qsTr("Show axes on the model")
+            checked: root.viewport !== null && root.viewport.sectionSystemShown
+            onToggled: root.viewport.sectionSystemShown = checked
+        }
         // About an axis: across it (the default, placed where it was picked; the position slider
         // moves it along the axis), or through it, turned to any angle about it.
         ColumnLayout {

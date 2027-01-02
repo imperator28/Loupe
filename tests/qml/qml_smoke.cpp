@@ -2812,6 +2812,13 @@ void QmlSmokeTest::theCoordinateSystemIsPickedOnTheModel()
     QCOMPARE(viewport->property("systemSectionPlane").toInt(), 0);
     // A click on the system selects nothing behind it.
     QVERIFY(controller.selectedNodeIds().isEmpty());
+    // Chosen, it is out of the way of the cut, until the tool shows it again.
+    QVERIFY(!system->property("shown").toBool());
+    QCOMPARE(viewport->property("systemSectionPlane").toInt(), 0);
+    section->setPosition(1);
+    QVERIFY(!system->property("shown").toBool());
+    viewport->setProperty("sectionSystemShown", true);
+    QTRY_VERIFY(system->property("shown").toBool());
 
     // The part selected: its own system, where the part is.
     controller.selectNode(QStringLiteral("bracket"), false);
@@ -2832,7 +2839,9 @@ void QmlSmokeTest::theCoordinateSystemIsPickedOnTheModel()
     QCOMPARE(system->property("source").toString(), QStringLiteral("part"));
 
     // The same for the datum: an arrow for an axis, the origin for the origin, or all of it.
+    QVERIFY(!system->property("shown").toBool());
     section->setEnabled(false);
+    QVERIFY(system->property("shown").toBool());
     viewport->setProperty("sectionToolActive", false);
     viewport->setProperty("datumToolActive", true);
     evaluate(QStringLiteral("beginDatumPick('datumAxis', 'x', '')"));
@@ -3631,6 +3640,16 @@ void QmlSmokeTest::aDrawingIsEditedFromItsToolbar()
     QVERIFY(press(QStringLiteral("sheetMeasure")));
     QTest::mouseClick(&window, Qt::LeftButton, {}, at(60 + 25 * 0.6, 60 + 25 * 0.8));
     QVERIFY(sheet.measure().valueText().contains(QStringLiteral("50")));
+
+    // A capture is a picture or lines, and the button says which it saves.
+    QVERIFY(press(QStringLiteral("sheetCapture")));
+    QVERIFY(!view->measuring());
+    auto* format = findItemByObjectName(workspace, QStringLiteral("captureFormat"));
+    auto* save = findItemByObjectName(workspace, QStringLiteral("captureSave"));
+    QTRY_VERIFY_WITH_TIMEOUT(format != nullptr && format->isVisible() && save != nullptr, 2000);
+    QVERIFY(save->property("text").toString().contains(QStringLiteral("PNG")));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, format->mapToScene(QPointF(format->width() / 2, format->height() / 2)).toPoint());
+    QTRY_VERIFY_WITH_TIMEOUT(save->property("text").toString().contains(QStringLiteral("SVG")), 2000);
 }
 
 void QmlSmokeTest::whatIsAddedToADrawingHasItsLookInAStripOfItsOwn()

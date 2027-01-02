@@ -9,7 +9,12 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QClipboard>
 #include <QColor>
+#include <QGuiApplication>
+#include <QMimeData>
+#include <QPainter>
+#include <QSvgRenderer>
 #include <QFile>
 #include <QFontMetricsF>
 #include <QTemporaryDir>
@@ -951,6 +956,49 @@ void ApplicationControllerTest::aDrawingIsEditedKeptAndExported()
     for (int y = 0; y < image.height(); y += 3)
         for (int x = 0; x < image.width(); x += 3) solid += image.pixelColor(x, y).alpha() > 200 ? 1 : 0;
     QVERIFY(solid > 200 && solid < image.width() * image.height() / 9 / 4);
+
+    // The same as lines: nothing in it is a picture, and drawn it is the same as the picture.
+    const auto svg = place.filePath(QStringLiteral("out.svg"));
+    exported.clear();
+    sheet.capturePicture(QUrl::fromLocalFile(svg), 0, 0, 0, 0, 1000, QStringLiteral("black"), QStringLiteral("svg"));
+    QVERIFY(wait(exported));
+    QFile svgFile(svg);
+    QVERIFY(svgFile.open(QIODevice::ReadOnly));
+    const auto source = svgFile.readAll();
+    QVERIFY(source.contains("<path") && !source.contains("<image") && !source.contains("<text"));
+    QSvgRenderer renderer(source);
+    QVERIFY(renderer.isValid());
+    QImage drawn(image.size(), QImage::Format_ARGB32_Premultiplied);
+    drawn.fill(Qt::transparent);
+    {
+        QPainter painter(&drawn);
+        painter.setRenderHint(QPainter::Antialiasing);
+        renderer.render(&painter);
+    }
+    int same = 0;
+    int inked = 0;
+    for (int y = 3; y + 3 < image.height(); y += 3)
+        for (int x = 3; x + 3 < image.width(); x += 3) {
+            if (image.pixelColor(x, y).alpha() < 200) continue;
+            ++inked;
+            auto near = false;
+            for (int dy = -2; dy <= 2 && !near; ++dy)
+                for (int dx = -2; dx <= 2 && !near; ++dx) near = drawn.pixelColor(x + dx, y + dy).alpha() > 120;
+            same += near ? 1 : 0;
+        }
+    QVERIFY2(inked > 200 && same > inked * 0.98, qPrintable(QStringLiteral("%1 of %2").arg(same).arg(inked)));
+    const auto vectorPdf = place.filePath(QStringLiteral("capture.pdf"));
+    exported.clear();
+    sheet.capturePicture(QUrl::fromLocalFile(vectorPdf), 0, 0, 50, 25, 1000, QStringLiteral("color"), QStringLiteral("pdf"));
+    QVERIFY(wait(exported));
+    QFile pdfFile(vectorPdf);
+    QVERIFY(pdfFile.open(QIODevice::ReadOnly));
+    const auto pdfSource = pdfFile.readAll();
+    QVERIFY(pdfSource.startsWith("%PDF") && !pdfSource.contains("/Subtype /Image"));
+    // Copied, with a picture beside it for what takes no lines.
+    sheet.capturePicture({}, 0, 0, 0, 0, 1000, QStringLiteral("black"), QStringLiteral("svg"));
+    QVERIFY(QGuiApplication::clipboard()->mimeData()->data(QStringLiteral("image/svg+xml")).contains("<svg"));
+    QVERIFY(QGuiApplication::clipboard()->mimeData()->hasImage());
 }
 
 void ApplicationControllerTest::whatIsAddedToADrawingIsShapedByItsHandles()

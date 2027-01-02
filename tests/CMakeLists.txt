@@ -174,7 +174,7 @@ add_executable(loupe-application-controller-tests
     "${PROJECT_SOURCE_DIR}/src/app/tools/ExplodeController.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/tools/ExplodeController.h"
 )
-target_link_libraries(loupe-application-controller-tests PRIVATE loupe::core loupe::materials loupe::protocol loupe::sheet PNG::PNG Qt6::Concurrent Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql Qt6::Test)
+target_link_libraries(loupe-application-controller-tests PRIVATE loupe::core loupe::materials loupe::protocol loupe::sheet PNG::PNG Qt6::Concurrent Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql Qt6::Svg Qt6::Test)
 target_include_directories(loupe-application-controller-tests PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
 target_compile_definitions(loupe-application-controller-tests PRIVATE LOUPE_WORKER_PATH="$<TARGET_FILE:loupe-worker>"
     LOUPE_FIXTURES_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures")
@@ -357,7 +357,7 @@ if (MSVC)
     target_compile_options(loupe-qml-smoke-tests PRIVATE /Zi)
     target_link_options(loupe-qml-smoke-tests PRIVATE /DEBUG)
 endif()
-target_link_libraries(loupe-qml-smoke-tests PRIVATE loupe::core loupe::materials loupe::protocol loupe::sheet PNG::PNG Qt6::Concurrent Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Quick3D Qt6::Network Qt6::Sql Qt6::Test)
+target_link_libraries(loupe-qml-smoke-tests PRIVATE loupe::core loupe::materials loupe::protocol loupe::sheet PNG::PNG Qt6::Concurrent Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Quick3D Qt6::Network Qt6::Sql Qt6::Svg Qt6::Test)
 if(NOT QT6_IS_SHARED_LIBS_BUILD)
     target_link_libraries(loupe-qml-smoke-tests PRIVATE
         Qt6::qtquick2plugin

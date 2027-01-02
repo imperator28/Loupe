@@ -3,6 +3,7 @@
 #include "app/sheet/SheetController.h"
 #include "core/sheet/SheetNotes.h"
 
+#include <QByteArray>
 #include <QColor>
 #include <QImage>
 #include <QString>
@@ -13,6 +14,8 @@
 
 // An opened drawing on paper and as a picture: the same lines, words and notes as in the view.
 namespace loupe::app::sheet {
+
+inline constexpr int kCapturePixels = 3200; // along the longer side
 
 struct SheetPrint final {
     std::shared_ptr<const PageScene> page;
@@ -40,6 +43,10 @@ struct NoteMeshOptions final {
 // "true" (1:1), "a4", "a3", "letter" or "tabloid", which it is made to fit. An empty string, or
 // one sentence on what went wrong.
 [[nodiscard]] QString writePdf(const QString& path, const std::vector<SheetPrint>& pages, const QString& paper, double millimetresPerUnit, const QString& title);
+
+// The same as lines that stay sharp at any size: "svg" or "pdf", as long as a page is. Empty
+// when there is nothing to draw.
+[[nodiscard]] QByteArray captureVector(const SheetPrint& print, const loupe::sheet::Box& region, double lineWidthScale, const QString& lines, const QString& format);
 
 // On nothing at all, for a slide or a document. `lines`: "black", "white" or "color".
 [[nodiscard]] QImage capture(const SheetPrint& print, const loupe::sheet::Box& region, int longestSide, double lineWidthScale, const QString& lines);

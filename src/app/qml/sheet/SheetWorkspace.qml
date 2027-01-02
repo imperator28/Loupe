@@ -61,28 +61,30 @@ Item {
         sending = sending === what && what === "capture" ? "" : what
     }
     function chooseDxf() { saveDialog.ask("dxf") }
-    function savePicture() { saveDialog.ask("png") }
+    function savePicture() { saveDialog.ask(capturePanel.format, true) }
     function takePicture(to) {
         const from = capturePanel.viewOnly ? view.fromScreen(0, view.height) : Qt.point(0, 0)
         const upTo = capturePanel.viewOnly ? view.fromScreen(view.width, 0) : Qt.point(0, 0)
-        sheet.capturePicture(to, from.x, from.y, upTo.x - from.x, upTo.y - from.y, Math.max(view.width, view.height), capturePanel.lines)
+        sheet.capturePicture(to, from.x, from.y, upTo.x - from.x, upTo.y - from.y, Math.max(view.width, view.height), capturePanel.lines, capturePanel.format)
     }
     FileDialog {
         id: saveDialog
         property string kind: "dxf"
+        property bool picture: false
         fileMode: FileDialog.SaveFile
         defaultSuffix: kind
-        nameFilters: kind === "dxf" ? [qsTr("DXF drawing (*.dxf)")] : kind === "pdf" ? [qsTr("PDF document (*.pdf)")] : [qsTr("PNG picture (*.png)")]
-        title: kind === "dxf" ? qsTr("Export as DXF") : kind === "pdf" ? qsTr("Export as PDF") : qsTr("Save picture")
-        function ask(what) {
+        nameFilters: kind === "dxf" ? [qsTr("DXF drawing (*.dxf)")] : kind === "pdf" ? [qsTr("PDF document (*.pdf)")] : kind === "svg" ? [qsTr("SVG drawing (*.svg)")] : [qsTr("PNG picture (*.png)")]
+        title: picture ? qsTr("Save capture") : kind === "dxf" ? qsTr("Export as DXF") : qsTr("Export as PDF")
+        function ask(what, captured) {
             kind = what
+            picture = captured === true
             selectedFile = root.sheet.suggestedFile(what)
             open()
         }
         onAccepted: {
-            if (kind === "dxf") root.sheet.exportDxf(selectedFile)
-            else if (kind === "pdf") root.sheet.exportPdf(selectedFile, pdfPanel.allPages, pdfPanel.paper)
-            else root.takePicture(selectedFile)
+            if (picture) root.takePicture(selectedFile)
+            else if (kind === "dxf") root.sheet.exportDxf(selectedFile)
+            else root.sheet.exportPdf(selectedFile, pdfPanel.allPages, pdfPanel.paper)
         }
     }
     Connections {
@@ -795,10 +797,21 @@ Item {
                     ColumnLayout {
                         id: capturePanel
                         property string lines: "black"
+                        property string format: "png"
                         property bool viewOnly: true
                         visible: root.sending !== "pdf"
                         anchors { left: parent.left; right: parent.right; top: parent.top; margins: root.theme.spacing3 }
                         spacing: root.theme.spacing2
+                        Label { text: qsTr("Format"); color: root.theme.muted; font.pixelSize: root.theme.fontCaption }
+                        ThemedSegmentedControl {
+                            objectName: "captureFormat"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            readonly property var keys: ["png", "svg", "pdf"]
+                            model: ["PNG", "SVG", "PDF"]
+                            currentIndex: keys.indexOf(capturePanel.format)
+                            onActivated: function(index) { capturePanel.format = keys[index] }
+                        }
                         Label { text: qsTr("Lines"); color: root.theme.muted; font.pixelSize: root.theme.fontCaption }
                         ThemedSegmentedControl {
                             objectName: "captureLines"
@@ -820,7 +833,7 @@ Item {
                         }
                         Label {
                             Layout.fillWidth: true
-                            text: qsTr("The background is transparent.")
+                            text: capturePanel.format === "png" ? qsTr("A picture on a transparent background.") : qsTr("Vector lines, sharp at any size, on a transparent background.")
                             color: root.theme.muted
                             font.pixelSize: root.theme.fontCaption
                             wrapMode: Text.Wrap
@@ -829,7 +842,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: root.theme.spacing2
                             ThemedButton { objectName: "captureCopy"; theme: root.theme; Layout.fillWidth: true; text: qsTr("Copy"); onClicked: root.takePicture("") }
-                            ThemedButton { theme: root.theme; Layout.fillWidth: true; text: qsTr("Save PNG…"); enabled: root.sheet !== null && !root.sheet.exporting; onClicked: root.savePicture() }
+                            ThemedButton { objectName: "captureSave"; theme: root.theme; Layout.fillWidth: true; text: qsTr("Save %1…").arg(capturePanel.format.toUpperCase()); enabled: root.sheet !== null && !root.sheet.exporting; onClicked: root.savePicture() }
                         }
                     }
                     ColumnLayout {

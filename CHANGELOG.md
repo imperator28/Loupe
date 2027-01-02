@@ -7,6 +7,11 @@
 - **Text in a drawing is selected where it is drawn**: click areas were guessed from the number
   of letters, so the end of some words did not respond and others took clicks meant for their
   neighbour. The frame around selected text now turns with it (#57).
+- **Capture a drawing as vector lines**: SVG or PDF beside PNG, for the view or the whole page,
+  sharp at any size on a transparent background. SVG has its text as shapes, so it looks the
+  same without the fonts; Copy puts it on the clipboard with a picture beside it (#57).
+- **Section**: the axes and planes over the model step aside once one is chosen. "Show axes on
+  the model" in the tool brings them back.
 - **What's New**: the release names and the dot for a new one sit in the middle of their row,
   with the same space on both sides.
 

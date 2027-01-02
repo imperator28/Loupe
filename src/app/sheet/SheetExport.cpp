@@ -1,10 +1,12 @@
 #include "app/sheet/SheetExport.h"
 
+#include <QBuffer>
 #include <QPageSize>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPdfWriter>
 #include <QSaveFile>
+#include <QSvgGenerator>
 
 #include <algorithm>
 #include <array>
@@ -75,6 +77,8 @@ struct Look final {
     bool fills{true}; // a picture in one colour has none: they would hide what is on them
     double lineWidthScale{1};
     double millimetresToPixels{1};
+    double tolerancePixels{0.2};
+    bool outlines{false}; // words as shapes, the same without their font
 };
 
 void paint(QPainter& painter, const SheetPrint& print, const Box& region, const std::function<QPointF(Vec)>& place, const double scale, const Look& look, const SheetColors& colors)
@@ -88,6 +92,7 @@ void paint(QPainter& painter, const SheetPrint& print, const Box& region, const 
     options.physicalWidths = look.physical;
     options.lineWidthScale = look.lineWidthScale;
     options.millimetresToPixels = look.millimetresToPixels;
+    options.tolerancePixels = look.tolerancePixels;
     paintMesh(painter, buildMesh(scene, print.shown, options), place, scale);
 
     const auto words = [&](const TextPiece& piece, const QColor& color) {
@@ -96,9 +101,16 @@ void paint(QPainter& painter, const SheetPrint& print, const Box& region, const 
         const auto& v = piece.placed.v;
         painter.save();
         painter.setTransform(QTransform(u.x * scale, -u.y * scale, v.x * scale, -v.y * scale, at.x(), at.y()), true);
-        painter.setFont(piece.font);
-        painter.setPen(color);
-        painter.drawText(QPointF(0, 0), piece.text);
+        if (look.outlines) {
+            QPainterPath letters;
+            letters.addText(0, 0, piece.font, piece.text);
+            letters.setFillRule(Qt::WindingFill);
+            painter.fillPath(letters, color);
+        } else {
+            painter.setFont(piece.font);
+            painter.setPen(color);
+            painter.drawText(QPointF(0, 0), piece.text);
+        }
         painter.restore();
     };
     for (const auto& word : print.page->words) {
@@ -166,6 +178,12 @@ QSizeF standardPaper(const QSizeF& contents)
         }
     }
     return {};
+}
+
+SheetColors colorsFor(const QString& lines)
+{
+    if (lines == QStringLiteral("color")) return onPaper;
+    return [white = lines == QStringLiteral("white")](const Color&) { return QColor(white ? Qt::white : Qt::black); };
 }
 
 } // namespace
@@ -318,6 +336,51 @@ QString writePdf(const QString& path, const std::vector<SheetPrint>& pages, cons
     return file.commit() ? QString() : SheetController::tr("The file could not be written: %1").arg(file.errorString());
 }
 
+QByteArray captureVector(const SheetPrint& print, const Box& region, const double lineWidthScale, const QString& lines, const QString& format)
+{
+    const auto longest = std::max(region.width(), region.height());
+    if (!region.valid() || !(longest > 0)) return {};
+    // As a picture is, at the length of an A4 page.
+    constexpr double kAcross = 297 / 25.4;
+    const auto scale = kCapturePixels / longest;
+    const QSizeF size(std::max(1.0, region.width() * scale), std::max(1.0, region.height() * scale));
+    Look look;
+    look.lineWidthScale = lineWidthScale;
+    look.fills = lines == QStringLiteral("color");
+    look.tolerancePixels = 0.02; // it may be looked at much larger
+    look.outlines = format == QStringLiteral("svg");
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    QPainter painter;
+    const auto draw = [&] {
+        // What goes on past the edge is cut there.
+        painter.setClipRect(QRectF(QPointF(0, 0), size));
+        paint(painter, print, region, [&](const Vec p) { return QPointF((p.x - region.minX) * scale, (region.maxY - p.y) * scale); }, scale, look, colorsFor(lines));
+        return painter.end();
+    };
+    if (look.outlines) {
+        QSvgGenerator svg;
+        svg.setOutputDevice(&buffer);
+        svg.setResolution(static_cast<int>(std::lround(kCapturePixels / kAcross)));
+        svg.setSize(QSize(static_cast<int>(std::ceil(size.width())), static_cast<int>(std::ceil(size.height()))));
+        svg.setViewBox(QRectF(QPointF(0, 0), size));
+        svg.setTitle(QStringLiteral("Loupe"));
+        if (!painter.begin(&svg) || !draw()) return {};
+    } else {
+        QPdfWriter pdf(&buffer);
+        pdf.setCreator(QStringLiteral("Loupe"));
+        pdf.setResolution(kDotsPerInch);
+        pdf.setPageSize(QPageSize(size * (kAcross * 72 / kCapturePixels), QPageSize::Point, {}, QPageSize::ExactMatch));
+        pdf.setPageMargins({});
+        if (!painter.begin(&pdf)) return {};
+        const auto dots = kDotsPerInch * kAcross / kCapturePixels;
+        painter.scale(dots, dots);
+        if (!draw()) return {};
+    }
+    return bytes;
+}
+
 QImage capture(const SheetPrint& print, const Box& region, const int longestSide, const double lineWidthScale, const QString& lines)
 {
     const auto longest = std::max(region.width(), region.height());
@@ -331,7 +394,7 @@ QImage capture(const SheetPrint& print, const Box& region, const int longestSide
     Look look;
     look.lineWidthScale = lineWidthScale;
     look.fills = lines == QStringLiteral("color");
-    const SheetColors colors = lines == QStringLiteral("color") ? SheetColors(onPaper) : [white = lines == QStringLiteral("white")](const Color&) { return QColor(white ? Qt::white : Qt::black); };
+    const auto colors = colorsFor(lines);
     paint(painter, print, region, [&](const Vec p) { return QPointF((p.x - region.minX) * scale, (region.maxY - p.y) * scale); }, scale, look, colors);
     return image;
 }

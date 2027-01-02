@@ -10,6 +10,7 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QLocale>
+#include <QMimeData>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QtConcurrent/QtConcurrentRun>
@@ -731,7 +732,7 @@ void SheetController::exportPdf(const QUrl& to, const bool allPages, const QStri
     });
 }
 
-void SheetController::capturePicture(const QUrl& to, const double x, const double y, const double width, const double height, const double viewPixels, const QString& lines)
+void SheetController::capturePicture(const QUrl& to, const double x, const double y, const double width, const double height, const double viewPixels, const QString& lines, const QString& format)
 {
     if (!current_) return;
     edit_.settleTyping();
@@ -745,10 +746,30 @@ void SheetController::capturePicture(const QUrl& to, const double x, const doubl
         // Nothing at its edge is cut in half.
         if (region.valid()) region = region.grown(std::max(region.width(), region.height()) * 0.01);
     }
-    constexpr int kLongest = 3200;
-    const auto image = capture(shown, region, kLongest, kLongest / std::clamp(viewPixels, 400.0, 4000.0), lines);
+    const auto widths = kCapturePixels / std::clamp(viewPixels, 400.0, 4000.0);
+    const auto vector = format != QStringLiteral("png");
+    if (vector && region.valid() && !to.isEmpty()) {
+        run(to, [shown, region, widths, lines, format, path = to.toLocalFile()]() -> QString {
+            const auto bytes = captureVector(shown, region, widths, lines, format);
+            if (bytes.isEmpty()) return tr("There is nothing to capture on this page.");
+            QSaveFile file(path);
+            if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) return tr("The file could not be written: %1").arg(file.errorString());
+            return {};
+        });
+        return;
+    }
+    const auto image = capture(shown, region, kCapturePixels, widths, lines);
     if (image.isNull()) {
         emit exported(false, tr("There is nothing to capture on this page."), to);
+        return;
+    }
+    if (to.isEmpty() && vector) {
+        // With a picture for the programs that take no lines.
+        auto* data = new QMimeData;
+        data->setData(format == QStringLiteral("svg") ? QStringLiteral("image/svg+xml") : QStringLiteral("application/pdf"), captureVector(shown, region, widths, lines, format));
+        data->setImageData(image);
+        QGuiApplication::clipboard()->setMimeData(data);
+        emit exported(true, tr("Copied as %1").arg(format.toUpper()), to);
         return;
     }
     if (to.isEmpty()) {
