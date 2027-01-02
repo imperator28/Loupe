@@ -2,6 +2,46 @@
   "_comment": "Help > What's New in Loupe, and once after each update. One entry per release version (X.Y.Z, betas share it): a few highlights, each a ToolIcon glyph, a short title and one line. The dialog lists this release and the ones before it, marking those since the version the user updated from. A test fails if the project version has no entry.",
   "versions": [
     {
+      "version": "0.1.7",
+      "items": [
+        {
+          "icon": "editDimension",
+          "title": "Opens DXF and DWG",
+          "body": "Drawings open in their own tab, with pages and layers, ready to measure."
+        },
+        {
+          "icon": "styleCurve",
+          "title": "Mark up a drawing",
+          "body": "Add dimensions, text, arrows and shapes at exact sizes, edit layers, then export as PDF or DXF."
+        },
+        {
+          "icon": "rename",
+          "title": "Rename parts",
+          "body": "Press F2 in the tree. New names go into STEP files and exported file names."
+        },
+        {
+          "icon": "grip",
+          "title": "Rearrange the assembly",
+          "body": "Drag parts between sub-assemblies, or group them into new ones. Nothing moves in space."
+        },
+        {
+          "icon": "planeXY",
+          "title": "Set the datum",
+          "body": "Press D to choose the origin and axes that STEP and STL files export with."
+        },
+        {
+          "icon": "styleMore",
+          "title": "Color everything selected",
+          "body": "Color and material reach every selected part, and STEP exports carry the colors."
+        },
+        {
+          "icon": "tabs",
+          "title": "Updates keep your work",
+          "body": "From this version on, restarting to update brings back your windows, tabs and views."
+        }
+      ]
+    },
+    {
       "version": "0.1.6",
       "items": [
         {
