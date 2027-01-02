@@ -1,4 +1,6 @@
 #include "core/import/StepImporter.h"
+#include "core/import/NodeIds.h"
+#include "core/import/SameParts.h"
 #include "core/import/StepImporterTestSupport.h"
 
 #include "core/domain/StableId.h"
@@ -32,7 +34,6 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -143,28 +144,6 @@ gp_Trsf composedLocation(const TDF_Label& label, const gp_Trsf& parent)
     return parent.Multiplied(XCAFDoc_ShapeTool::GetLocation(label).Transformation());
 }
 
-// A node's id: from its label, and unique. A sub-assembly used more than once brings the same
-// component labels in each time; the first copy keeps the label's id (what saved views and
-// settings name), and every other copy is named by its parent as well, so each copy is a node
-// of its own. All copies used to share the first one's ids and collapsed into it: one copy
-// shown, the others' geometry drawn over it.
-class NodeIds final {
-public:
-    explicit NodeIds(const std::string& hash) : hash_(hash) {}
-    [[nodiscard]] std::string make(const std::string& entry, const std::string& kind, const std::optional<std::string>& parentId)
-    {
-        auto id = domain::stableId(hash_, entry, kind);
-        if (used_.insert(id).second) return id;
-        id = domain::stableId(hash_, (parentId ? *parentId : std::string{}) + "/" + entry, kind);
-        used_.insert(id);
-        return id;
-    }
-
-private:
-    const std::string& hash_;
-    std::unordered_set<std::string> used_;
-};
-
 void addDefinition(const TDF_Label& label, const std::string& hash, ImportResult& result,
                    std::unordered_map<std::string, std::string>& definitions)
 {
@@ -192,6 +171,8 @@ void visit(const TDF_Label& label, const std::optional<std::string>& parentId, c
         const bool root = !component && !parentId;
         const auto id = ids.make(entry, root ? "root" : "subassembly", parentId);
         result.snapshot.nodes.push_back({id, root ? NodeKind::Root : NodeKind::Subassembly, displayName(label, referred, "assembly"), entry, parentId, std::nullopt, transformFor(location)});
+        result.snapshot.nodes.back().assemblyDefinition = labelEntry(referred);
+        result.snapshot.nodes.back().definitionName = displayName(referred, referred, "");
         if (root) result.snapshot.rootIds.push_back(id);
         NCollection_Sequence<TDF_Label> components;
         XCAFDoc_ShapeTool::GetComponents(referred, components);
@@ -208,6 +189,7 @@ void visit(const TDF_Label& label, const std::optional<std::string>& parentId, c
     result.snapshot.nodes.push_back({id, component ? NodeKind::Occurrence : NodeKind::Body,
                                      displayName(label, definition, component ? "occurrence" : "body"), entry, parentId, definitionId,
                                      transformFor(location)});
+    result.snapshot.nodes.back().definitionName = displayName(definition, definition, "");
     if (!parentId) result.snapshot.rootIds.push_back(id);
     if (component) ++result.occurrenceCount;
     const auto wholeShape = XCAFDoc_ShapeTool::GetShape(definition);
@@ -259,6 +241,24 @@ void visit(const TDF_Label& label, const std::optional<std::string>& parentId, c
         native->shapePlacements.push_back(location);
         native->shapeNodeIds.push_back(id);
         native->definitionIds.push_back(definitionId);
+    }
+}
+
+// Notes on every node which part it is a copy of, where a part is defined more than once.
+void markSameParts(ImportResult& result)
+{
+    std::vector<PartDefinition> definitions;
+    for (const auto& node : result.snapshot.nodes) {
+        if (node.kind != NodeKind::Definition) continue;
+        TDF_Label label;
+        TDF_Tool::Label(result.native->document->GetData(), node.hierarchyPath.c_str(), label);
+        if (!label.IsNull()) definitions.push_back({node.id, node.name, label});
+    }
+    const auto parts = samePartIds(definitions);
+    if (parts.empty()) return;
+    for (auto& node : result.snapshot.nodes) {
+        const auto found = parts.find(node.kind == NodeKind::Definition ? node.id : node.definitionId.value_or(std::string{}));
+        if (found != parts.end()) node.partId = found->second;
     }
 }
 
@@ -334,6 +334,7 @@ ImportResult StepImporter::read(const std::filesystem::path& file, const Transfe
         hasAssembly = hasAssembly || XCAFDoc_ShapeTool::IsAssembly(freeShapes.Value(i));
         visit(freeShapes.Value(i), std::nullopt, result.snapshot.sourceHash, shapes, result, definitions, identity, ids);
     }
+    markSameParts(result);
     Bnd_Box bounds;
     const auto mutableNative = std::const_pointer_cast<NativeDocument>(result.native);
     for (std::size_t index = 0; index < mutableNative->shapes.size() && index < mutableNative->shapePlacements.size(); ++index) {

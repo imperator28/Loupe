@@ -2,6 +2,7 @@
 
 #include "app/tools/MeasureGeometry.h"
 
+#include <QMatrix4x4>
 #include <QObject>
 #include <QString>
 #include <QVariantList>
@@ -73,6 +74,9 @@ public:
     explicit MeasurementController(QObject* parent = nullptr);
 
     void setEffectiveUnit(const QString& unit);
+    // Coordinates, ΔX/ΔY/ΔZ and bounds are read in this frame instead of the file's (#46):
+    // where the file's coordinates go in it. The identity reads the file's.
+    void setReadingFrame(const QMatrix4x4& fromFile);
     void setMode(MeasurementMode mode);
     void setSelectedGeometry(double surfaceAreaMm2, double volumeMm3, const QVector3D& boundsMm);
     void setSelectedTopology(double longestEdgeMm, double circularRadiusMm, int planarFaceCount);
@@ -99,6 +103,8 @@ public:
     [[nodiscard]] bool multiPick() const noexcept;
     [[nodiscard]] QString selectionScope() const { return hasSelectedGeometry_ ? selectionScope_ : QString{}; }
     [[nodiscard]] QVariantList pinnedResults() const { return pinned_; }
+    // Pins from before a restart, in place of any there are.
+    void restorePinned(const QVariantList& pins);
     [[nodiscard]] bool canPin() const noexcept { return result_.valid && !result_.annotation.isEmpty(); }
     // What a pick under the pointer would be, before it is made: {title, detail, eligible,
     // reason}. The hover chip shows it.
@@ -108,6 +114,10 @@ public:
     Q_INVOKABLE [[nodiscard]] QVariantMap describe(const QVariant& entity) const;
     // A point on a face where the pointer is, for point to point away from any edge.
     Q_INVOKABLE [[nodiscard]] static QVariant surfacePointEntity(const QVector3D& point, const QVector3D& normal);
+    // A coordinate system's "origin", or its "axis" or "plane" through `point`, as a pick:
+    // the axis and the plane reach `extent` to each side, and `id` tells one system's from another's.
+    Q_INVOKABLE [[nodiscard]] static QVariant referenceEntity(const QString& kind, const QVector3D& point, const QVector3D& direction,
+                                                              double extent, const QString& id);
     // The centerline of a round face or circular edge (an entity from the viewport's geometry)
     // as a pick of its own, its point the spot on it nearest `near`; invalid when it has none.
     Q_INVOKABLE [[nodiscard]] static QVariant axisEntity(const QVariant& source, const QVector3D& near);
@@ -163,6 +173,13 @@ private:
     [[nodiscard]] double lengthDivisor() const;
     [[nodiscard]] QString describePick(const MeasureEntity& entity) const;
 
+    [[nodiscard]] QString coordinates(const QVector3D& pointMm) const;
+    // The bounds along the reading frame's axes. Known only where those are the file's own,
+    // turned by quarters; otherwise they stay along the file's, and it says so.
+    [[nodiscard]] QVector3D readBounds() const;
+    [[nodiscard]] bool boundsFollowFrame() const;
+
+    QMatrix4x4 readingFrame_;
     QString effectiveUnit_{QStringLiteral("mm")};
     MeasurementMode mode_{MeasurementMode::PointToPoint};
     double surfaceAreaMm2_{};

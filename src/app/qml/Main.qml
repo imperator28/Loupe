@@ -6,6 +6,7 @@ import Loupe.App
 import "inspect" as Inspect
 import "export" as Export
 import "drawing" as Drawing
+import "sheet" as Sheet
 
 ApplicationWindow {
     id: root
@@ -52,17 +53,19 @@ ApplicationWindow {
     readonly property ApplicationController controller: documents.active
     property ThemePreference themePreference: ThemePreference {}
     property WindowChrome windowChrome: WindowChrome {}
+    // The File menu's exports of a drawing: "pdf" or "dxf".
+    signal sheetRequested(string what)
     property FileAssociation fileAssociation: FileAssociation {}
     readonly property color themeForeground: appTheme.foreground
     readonly property color themeMuted: appTheme.muted
 
-    function isSupportedStepUrl(fileUrl) {
+    function isSupportedUrl(fileUrl) {
         const value = String(fileUrl).toLowerCase().split(/[?#]/)[0]
-        return value.startsWith("file:") && (value.endsWith(".step") || value.endsWith(".stp"))
+        return value.startsWith("file:") && [".step", ".stp", ".dxf", ".dwg"].some(function(ending) { return value.endsWith(ending) })
     }
 
     function canOpenDroppedUrls(urls) {
-        return urls && urls.length === 1 && isSupportedStepUrl(urls[0])
+        return urls && urls.length === 1 && isSupportedUrl(urls[0])
     }
 
     function openDroppedUrls(urls) {
@@ -228,26 +231,64 @@ ApplicationWindow {
             Inspect.ThemedMenuItem {
                 theme: appTheme
                 action: Action {
-                    text: qsTr("Open STEP…")
+                    text: qsTr("Open…")
                     shortcut: StandardKey.Open
                     onTriggered: openStepDialog.open()
                 }
             }
             Inspect.ThemedMenuItem {
                 theme: appTheme
+                visible: !root.controller.isSheet
+                height: visible ? implicitHeight : 0
                 text: root.controller.hiddenPartCount > 0
                       ? qsTr("Export Assembly Without %n Hidden Part(s)…", "", root.controller.hiddenPartCount)
-                      : qsTr("Export Assembly Without Hidden Parts…")
+                      : qsTr("Export Assembly…")
                 enabled: root.controller.documentState === AppState.TreeReady && !root.controller.importInProgress
                          && !root.controller.assemblyExportInProgress
                 onTriggered: root.chooseAssemblyExport()
             }
             Inspect.ThemedMenuItem {
                 theme: appTheme
+                visible: !root.controller.isSheet
+                height: visible ? implicitHeight : 0
                 text: qsTr("Export Exploded Assembly…")
                 enabled: root.controller.documentState === AppState.TreeReady && !root.controller.importInProgress
                          && !root.controller.assemblyExportInProgress && root.controller.explode.exploded
                 onTriggered: root.controller.requestExplodedExport()
+            }
+            // A drawing (#57): what is shown and what was changed, as another file.
+            Inspect.ThemedMenuItem {
+                theme: appTheme
+                visible: root.controller.isSheet
+                height: visible ? implicitHeight : 0
+                text: qsTr("Export as PDF…")
+                enabled: root.controller.documentState === AppState.SheetReady
+                onTriggered: root.sheetRequested("pdf")
+            }
+            Inspect.ThemedMenuItem {
+                theme: appTheme
+                visible: root.controller.isSheet
+                height: visible ? implicitHeight : 0
+                text: qsTr("Export as DXF…")
+                enabled: root.controller.documentState === AppState.SheetReady
+                onTriggered: root.sheetRequested("dxf")
+            }
+            // Two columns, to rename many parts in a spreadsheet (#46).
+            Inspect.ThemedMenuItem {
+                theme: appTheme
+                visible: !root.controller.isSheet
+                height: visible ? implicitHeight : 0
+                text: qsTr("Export Part Names…")
+                enabled: root.controller.documentState === AppState.TreeReady && root.controller.assemblyEditor.ready
+                onTriggered: namesExportDialog.open()
+            }
+            Inspect.ThemedMenuItem {
+                theme: appTheme
+                visible: !root.controller.isSheet
+                height: visible ? implicitHeight : 0
+                text: qsTr("Import Part Names…")
+                enabled: root.controller.documentState === AppState.TreeReady && root.controller.assemblyEditor.ready
+                onTriggered: namesImportDialog.open()
             }
             Inspect.ThemedMenuSeparator { theme: appTheme }
             // Windows only: Loupe ships without an installer, so this is how it becomes an app
@@ -312,6 +353,7 @@ ApplicationWindow {
             Inspect.ThemedMenuItem {
                 theme: appTheme
                 text: qsTr("Export")
+                enabled: !root.controller.isSheet
                 checkable: true
                 checked: root.controller.workspace === AppState.Export
                 onTriggered: root.controller.setWorkspace(AppState.Export)
@@ -319,6 +361,7 @@ ApplicationWindow {
             Inspect.ThemedMenuItem {
                 theme: appTheme
                 text: qsTr("Drawing")
+                enabled: !root.controller.isSheet
                 checkable: true
                 checked: root.controller.workspace === AppState.Drawing
                 onTriggered: root.controller.setWorkspace(AppState.Drawing)
@@ -361,9 +404,16 @@ ApplicationWindow {
                 action: Action {
                     text: qsTr("Normal to Face")
                     shortcut: "Ctrl+8"
-                    enabled: root.controller.documentState !== AppState.Empty
+                    enabled: root.controller.documentState !== AppState.Empty && !root.controller.isSheet
                     onTriggered: root.controller.viewNormalToFace()
                 }
+            }
+            Inspect.ThemedMenuItem {
+                objectName: "datumMenuItem"
+                theme: appTheme
+                text: qsTr("Datum…")
+                enabled: root.controller.documentState !== AppState.Empty && !root.controller.isSheet && root.workspaceIndex === 0
+                onTriggered: root.controller.requestDatum()
             }
             Inspect.ThemedMenuItem {
                 theme: appTheme
@@ -381,12 +431,14 @@ ApplicationWindow {
             Inspect.ThemedMenuItem {
                 theme: appTheme
                 text: qsTr("Show All")
+                enabled: !root.controller.isSheet
                 onTriggered: root.controller.showAllNodes()
             }
             Inspect.ThemedMenuSeparator { theme: appTheme }
             Inspect.ThemedMenu {
                 theme: appTheme
                 title: qsTr("Part Colours")
+                enabled: !root.controller.isSheet
                 Repeater {
                     model: root.partColorModes
                     delegate: Inspect.ThemedMenuItem {
@@ -426,6 +478,7 @@ ApplicationWindow {
             Inspect.ThemedMenuItem {
                 theme: appTheme
                 text: qsTr("Review Source Units…")
+                enabled: !root.controller.isSheet
                 onTriggered: unitReview.open()
             }
         }
@@ -486,14 +539,15 @@ ApplicationWindow {
             spacing: appTheme.spacing3
 
             Inspect.ThemedButton {
-                text: qsTr("Open STEP…")
+                text: qsTr("Open…")
                 theme: appTheme
-                Accessible.name: qsTr("Open a STEP file")
+                Accessible.name: qsTr("Open a file")
                 onClicked: openStepDialog.open()
             }
             Inspect.ThemedSegmentedControl {
                 id: workspaceSwitcher
                 theme: appTheme
+                visible: !root.controller.isSheet
                 model: root.workspaces.map(function(entry) { return entry.label })
                 currentIndex: root.workspaceIndex
                 implicitWidth: 252
@@ -507,6 +561,7 @@ ApplicationWindow {
                 theme: appTheme
             }
             Inspect.ThemedButton {
+                visible: !root.controller.isSheet
                 text: qsTr("Units: %1").arg(root.controller.effectiveUnit)
                 theme: appTheme
                 Accessible.name: qsTr("Review source units")
@@ -721,7 +776,7 @@ ApplicationWindow {
                 Inspect.ThemedToolButton {
                     theme: appTheme
                     text: "+"
-                    Accessible.name: qsTr("Open a STEP file in a new tab")
+                    Accessible.name: qsTr("Open a file in a new tab")
                     onClicked: {
                         root.documents.add()
                         openStepDialog.open()
@@ -743,8 +798,9 @@ ApplicationWindow {
             delegate: StackLayout {
                 id: documentView
                 required property QtObject document
-                // Index order must match root.workspaces.
-                currentIndex: root.workspaceIndexOf(documentView.document)
+                // Index order must match root.workspaces. A 2D drawing has only its own view,
+                // the last, in place of Inspect's.
+                currentIndex: documentView.document.isSheet ? 3 : root.workspaceIndexOf(documentView.document)
 
                 Inspect.InspectWorkspace {
                     controller: documentView.document
@@ -776,6 +832,23 @@ ApplicationWindow {
                     }
                 }
 
+                Loader {
+                    active: documentView.built.indexOf(3) >= 0
+                    sourceComponent: Sheet.SheetWorkspace {
+                        controller: documentView.document
+                        theme: appTheme
+                        preferences: root.themePreference
+                        id: sheetWorkspace
+                        Connections {
+                            target: root
+                            function onSheetRequested(what) {
+                                if (documentView.document !== root.controller) return
+                                if (what === "dxf") sheetWorkspace.chooseDxf(); else sheetWorkspace.send(what)
+                            }
+                        }
+                    }
+                }
+
                 // The workspaces (by index) built so far.
                 property var built: [0]
                 function markBuilt(index) { if (built.indexOf(index) < 0) built = built.concat([index]) }
@@ -785,7 +858,7 @@ ApplicationWindow {
                     // After the window and a first file are up, not competing with them.
                     interval: 4000
                     running: true
-                    onTriggered: documentView.built = [0, 1, 2]
+                    onTriggered: documentView.built = documentView.built.concat([1, 2])
                 }
             }
         }
@@ -922,7 +995,7 @@ ApplicationWindow {
             spacing: appTheme.spacing2
             Label {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: fileDropArea.supported ? qsTr("Drop STEP to open") : qsTr("Choose one .step or .stp file")
+                text: fileDropArea.supported ? qsTr("Drop to open") : qsTr("Choose one STEP, DXF or DWG file")
                 color: fileDropArea.supported ? appTheme.accent : appTheme.error
                 font.bold: true
                 font.pixelSize: appTheme.fontTitle
@@ -1033,11 +1106,26 @@ ApplicationWindow {
 
     FileDialog {
         id: assemblyExportDialog
-        title: qsTr("Export assembly without hidden parts")
+        title: root.controller.hiddenPartCount > 0 ? qsTr("Export assembly without hidden parts") : qsTr("Export assembly")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("STEP files (*.step *.stp)")]
         defaultSuffix: "step"
         onAccepted: root.controller.exportAssemblyWithoutHiddenParts(selectedFile)
+    }
+
+    FileDialog {
+        id: namesExportDialog
+        title: qsTr("Export part names")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [qsTr("CSV files (*.csv)")]
+        defaultSuffix: "csv"
+        onAccepted: root.controller.assemblyEditor.exportNames(selectedFile)
+    }
+    FileDialog {
+        id: namesImportDialog
+        title: qsTr("Import part names")
+        nameFilters: [qsTr("CSV files (*.csv)"), qsTr("All files (*)")]
+        onAccepted: root.controller.assemblyEditor.importNames(selectedFile)
     }
 
     // A whole-assembly export: its progress while it runs, then how it went. A neutral card

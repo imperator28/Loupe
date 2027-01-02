@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 namespace loupe::app::tools {
 
@@ -79,6 +80,12 @@ void ExplodeController::setHierarchy(const QHash<QString, QString>& parentByNode
     const auto bounds = partBounds_;
     clear();
     partBounds_ = bounds;
+    setParents(parentByNode);
+    sourceParents_ = parentByNode_;
+}
+
+void ExplodeController::setParents(const QHash<QString, QString>& parentByNode)
+{
     parentByNode_.clear();
     childrenByNode_.clear();
     for (auto it = parentByNode.cbegin(); it != parentByNode.cend(); ++it) {
@@ -93,6 +100,73 @@ void ExplodeController::setHierarchy(const QHash<QString, QString>& parentByNode
     for (auto it = parentByNode_.cbegin(); it != parentByNode_.cend(); ++it) childrenByNode_[it.value()].append(it.key());
     for (auto& children : childrenByNode_) std::sort(children.begin(), children.end());
     invalidate();
+}
+
+void ExplodeController::rearrange(const QHash<QString, QString>& parentByNode)
+{
+    if (interacting()) cancelInteraction();
+    const auto before = parentByNode_;
+    const auto state = state_;
+    setParents(parentByNode);
+    if (parentByNode_ == before) return;
+    state_ = carriedOver(state, before);
+    // Earlier steps are of a tree that is gone.
+    const bool hadHistory = canUndo() || canRedo();
+    undo_.clear();
+    redo_.clear();
+    invalidate();
+    ++revision_;
+    if (exploded()) emit partsMoved(partsUnder({}));
+    emit changed();
+    if (hadHistory) emit historyChanged();
+}
+
+ExplodeController::State ExplodeController::carriedOver(const State& state, const QHash<QString, QString>& parents) const
+{
+    if (state.transforms.isEmpty() || parents == parentByNode_) return state;
+    State result;
+    // Where each node was put altogether, in the tree the state was made in.
+    QHash<QString, QMatrix4x4> placed;
+    const std::function<QMatrix4x4(const QString&, int)> placementIn = [&](const QString& node, const int depth) -> QMatrix4x4 {
+        if (node.isEmpty() || depth > parents.size()) return {};
+        if (const auto known = placed.constFind(node); known != placed.cend()) return *known;
+        auto matrix = placementIn(parents.value(node), depth + 1);
+        if (const auto own = state.transforms.constFind(node); own != state.transforms.cend()) matrix = matrix * *own;
+        placed.insert(node, matrix);
+        return matrix;
+    };
+    const std::function<void(const QString&, const QMatrix4x4&, bool)> place = [&](const QString& parent, const QMatrix4x4& above, const bool same) {
+        for (const auto& node : childrenByNode_.value(parent)) {
+            const bool known = parents.contains(node) || state.transforms.contains(node);
+            // A sub-assembly that was not there goes where the one it is in does.
+            const auto wanted = known ? placementIn(node, 0) : above;
+            const bool unchanged = same && known && parents.value(node) == parent;
+            if (unchanged) {
+                if (const auto own = state.transforms.constFind(node); own != state.transforms.cend()) result.transforms.insert(node, *own);
+            } else if (!(wanted == above)) {
+                const auto own = above.inverted() * wanted;
+                if (!isIdentity(own)) result.transforms.insert(node, own);
+            }
+            place(node, wanted, unchanged);
+        }
+    };
+    place({}, {}, true);
+    // How far a sub-assembly is spread is told by its components, which have changed.
+    for (auto it = state.autoFactors.cbegin(); it != state.autoFactors.cend(); ++it) {
+        const auto sameChildren = [&] {
+            for (auto node = parents.cbegin(); node != parents.cend(); ++node)
+                if ((node.value() == it.key()) != (parentByNode_.contains(node.key()) && parentByNode_.value(node.key()) == it.key())) return false;
+            for (const auto& child : childrenByNode_.value(it.key()))
+                if (!parents.contains(child)) return false;
+            return true;
+        };
+        if (!it.key().isEmpty() && sameChildren()) result.autoFactors.insert(it.key(), *it);
+    }
+    for (auto it = state.anchors.cbegin(); it != state.anchors.cend(); ++it)
+        if (hasNode(it.key())) result.anchors.insert(it.key(), *it);
+    for (const auto& node : state.hiddenLines)
+        if (hasNode(node)) result.hiddenLines.insert(node);
+    return result;
 }
 
 void ExplodeController::includePartBounds(const QString& nodeId, const QVector3D& minimum, const QVector3D& maximum)
@@ -608,14 +682,32 @@ void ExplodeController::setOffset(const QString& nodeId, const QVector3D& offset
 
 void ExplodeController::setAngles(const QString& nodeId, const QVector3D& degrees)
 {
-    showLayoutForEditing(EditFrom::Assembly);
+    setAnglesAbout(nodeId, degrees, movedCentre({nodeId}));
+}
+
+void ExplodeController::setAnglesAbout(const QString& nodeId, const QVector3D& degrees, const QVector3D& pivot)
+{
     if (!hasNode(nodeId)) return;
+    showLayoutForEditing(EditFrom::Assembly);
     if (interacting()) commitInteraction();
     const auto before = state_;
-    const auto centre = assembledCentre(nodeId);
-    const auto moved = effectiveTransform(nodeId).map(centre);
-    setPlacement(nodeId, aboutPoint(moved, QQuaternion::fromEulerAngles(degrees), centre));
+    const auto assembled = effectiveTransform(nodeId).inverted().map(pivot);
+    setPlacement(nodeId, aboutPoint(pivot, QQuaternion::fromEulerAngles(degrees), assembled));
     applyEdit(before, {nodeId});
+}
+
+void ExplodeController::turnBy(const QStringList& nodeIds, const QVector3D& degrees, const QVector3D& pivot,
+                               const QQuaternion& frame)
+{
+    const auto turn = frame * QQuaternion::fromEulerAngles(degrees) * frame.conjugated();
+    QVector3D axis;
+    float angle{};
+    turn.getAxisAndAngle(&axis, &angle);
+    if (axis.lengthSquared() <= 0.0F || qFuzzyIsNull(angle)) return;
+    beginInteraction(nodeIds);
+    if (interaction_ != Interaction::Handle) return;
+    previewRotation(axis, static_cast<double>(angle), pivot);
+    commitInteraction();
 }
 
 void ExplodeController::resetNode(const QString& nodeId)
@@ -686,7 +778,7 @@ void ExplodeController::showLayoutForEditing(const EditFrom from)
     if (blend_ < 1.0) setBlend(1.0);
 }
 
-QVariantMap ExplodeController::snapshotOf(const State& state)
+QVariantMap ExplodeController::snapshotOf(const State& state) const
 {
     QVariantMap transforms;
     for (auto it = state.transforms.cbegin(); it != state.transforms.cend(); ++it) {
@@ -706,8 +798,15 @@ QVariantMap ExplodeController::snapshotOf(const State& state)
     }
     QStringList hidden(state.hiddenLines.cbegin(), state.hiddenLines.cend());
     hidden.sort();
-    return {{QStringLiteral("transforms"), transforms}, {QStringLiteral("autoFactors"), factors},
-            {QStringLiteral("anchors"), anchors}, {QStringLiteral("hiddenLines"), hidden}};
+    QVariantMap snapshot{{QStringLiteral("transforms"), transforms}, {QStringLiteral("autoFactors"), factors},
+                         {QStringLiteral("anchors"), anchors}, {QStringLiteral("hiddenLines"), hidden}};
+    if (parentByNode_ != sourceParents_) {
+        // Made in an edited tree: which one, or the moves would mean something else in another.
+        QVariantMap parents;
+        for (auto it = parentByNode_.cbegin(); it != parentByNode_.cend(); ++it) parents.insert(it.key(), it.value());
+        snapshot.insert(QStringLiteral("parents"), parents);
+    }
+    return snapshot;
 }
 
 QVariantMap ExplodeController::layoutSnapshot() const
@@ -715,10 +814,15 @@ QVariantMap ExplodeController::layoutSnapshot() const
     return snapshotOf(state_);
 }
 
-bool ExplodeController::restoreLayout(const QVariantMap& snapshot)
+ExplodeController::State ExplodeController::stateOf(const QVariantMap& snapshot) const
 {
-    if (interacting()) cancelInteraction();
     State restored;
+    auto parents = sourceParents_;
+    if (const auto saved = snapshot.value(QStringLiteral("parents")).toMap(); !saved.isEmpty()) {
+        parents.clear();
+        for (auto it = saved.cbegin(); it != saved.cend(); ++it) parents.insert(it.key(), it.value().toString());
+    }
+    const auto hasNode = [&parents](const QString& node) { return parents.contains(node); };
     const auto transforms = snapshot.value(QStringLiteral("transforms")).toMap();
     for (auto it = transforms.cbegin(); it != transforms.cend(); ++it) {
         if (!hasNode(it.key())) continue;
@@ -760,6 +864,13 @@ bool ExplodeController::restoreLayout(const QVariantMap& snapshot)
     for (const auto& node : snapshot.value(QStringLiteral("hiddenLines")).toStringList()) {
         if (hasNode(node)) restored.hiddenLines.insert(node);
     }
+    return carriedOver(restored, parents);
+}
+
+bool ExplodeController::restoreLayout(const QVariantMap& snapshot)
+{
+    if (interacting()) cancelInteraction();
+    const auto restored = stateOf(snapshot);
     if (restored.transforms.isEmpty()) return false;
     const auto before = state_;
     state_ = restored;
@@ -771,14 +882,14 @@ bool ExplodeController::restoreLayout(const QVariantMap& snapshot)
 
 bool ExplodeController::layoutMatches(const QVariantMap& snapshot) const
 {
-    const auto transforms = snapshot.value(QStringLiteral("transforms")).toMap();
+    const auto transforms = stateOf(snapshot).transforms;
     if (transforms.size() != state_.transforms.size()) return false;
     for (auto it = state_.transforms.cbegin(); it != state_.transforms.cend(); ++it) {
-        const auto values = transforms.value(it.key()).toList();
-        if (values.size() != 16) return false;
+        const auto other = transforms.constFind(it.key());
+        if (other == transforms.cend()) return false;
         for (int index = 0; index < 16; ++index) {
-            const auto tolerance = index % 4 == 3 ? 1e-3 : 1e-5;
-            if (std::abs(values.at(index).toDouble() - static_cast<double>((*it)(index / 4, index % 4))) > tolerance) return false;
+            const auto tolerance = index % 4 == 3 ? 1e-3F : 1e-5F;
+            if (std::abs((*other)(index / 4, index % 4) - (*it)(index / 4, index % 4)) > tolerance) return false;
         }
     }
     return true;

@@ -1,5 +1,106 @@
 # Changelog
 
+## v0.1.7-beta.1
+
+A testing build of DXF and DWG drawings, and of renaming, restructuring and setting the datum
+of an assembly for export. Published as a pre-release.
+
+### New
+
+- **DXF and DWG drawings open in their own tab**, flat and ready to measure. A file with several
+  sheets lists them as pages (Page Up / Page Down), each showing the model through its own views;
+  layers can be hidden one by one. Click an edge for its length, radius or diameter, two for the
+  distance or angle between them, and inside a closed outline for its area and perimeter without
+  its holes, or to see where it is not closed. Sizes inside a scaled view are real sizes. The
+  panel says what unit the file is drawn in and lets you set it, what in the file is not shown,
+  and which dimensions have typed text that is not the size drawn. Middle-drag pans, the wheel
+  zooms at the pointer. The file is never changed (#57).
+- **Measure on a drawing picks like Measure on a model**: end points, midpoints, circle centres,
+  crossings, any point on a line or anywhere, by mode (Points, Edge, Radius, Angle, Area), with
+  results you can keep in the view. Sizes follow the scale the drawing is made at, read from its
+  own dimensions; change it in the panel, or set it from a length you know (#57).
+- **Edit a drawing**: take out lines, text or a whole border, and add dimensions, text, arrows,
+  lines, rectangles and circles. Everything snaps to ends, middles and centres. Changes are kept
+  per file with undo, and Original shows the file as it was (#57).
+- **Style what you add** in a strip above the drawing that shows only what applies: font, size,
+  color, fill, border. Text on a fill gets its margin and smooth corners by itself. Drag corners
+  to resize, the round handle to turn, and the dots inside a corner to round it, up to a
+  squircle (#57).
+- **Lines and arrows with as many bends as you click**: drag while you click for a smooth Bézier
+  curve, Shift for straight or 45°, double-click to finish. Points and handles can be dragged
+  afterwards. Each end can be a filled or open arrow, dot, circle, square, diamond or bar (#57).
+- **Exact sizes for what you add**: a shape shows its width and height, diameter or length in the
+  drawing's units while you draw it and when it is selected. Type a size to set it, from the
+  corner or point you began at. Click the unit to see sizes in mm, in or pt; the drawing keeps
+  its own. Measure then works on it as on the rest of the drawing, and a
+  result kept in the view follows the shape (#57).
+- **Edit a drawing's layers**: add, rename, recolor, change the line type of and delete one or
+  several, choose which one you add to, and move a selection to another. With undo, and written
+  to the exported DXF (#57).
+- **File > Export as PDF or DXF** for drawings: PDF at true size or fitted to a paper size; DXF
+  with everything you did not touch exactly as it was and added dimensions that CAD can edit.
+  Capture makes line art on a transparent background (#57).
+- **Rename parts and sub-assemblies**: F2 or double-click in the assembly tree, or Rename… in the
+  menus and Properties. A new name goes to every copy, or to this copy only, shows everywhere in
+  Loupe and is written to STEP files and used for exported file names. The file's own name stays
+  on hover and in Properties, with Revert name. File > Export / Import Part Names… renames many
+  at once from a spreadsheet (#46).
+- **Datum**: View > Datum… (D) sets the origin and axes of exported STEP and STL files: from two
+  axes picked on edges, round faces or flat faces, from a plane and an axis in it, from a part's
+  own coordinate system, by turning it with rings on the model, or typed. The new axes show on
+  the model before you click. It moves the geometry, or adds a named set of axes and leaves the
+  geometry alone, and measurements can be read from it before exporting (#46).
+- **Coordinate system on the model**: Section, Datum, Measure and the exploded view's pivot show
+  the model's planes, axes and origin, or the selected part's own, to click directly. A plane that
+  would miss the part cuts through its middle instead.
+- **Restructure the assembly tree**: drag rows into a sub-assembly or between rows (a line shows
+  where they land and at what level, moving sideways changes the level, and the sub-assembly that
+  receives them is outlined), or use Move
+  to…, Move up a level, Group into new sub-assembly, Dissolve and Flatten. A change inside a
+  sub-assembly used several times is made in every copy, unless you Make this copy unique.
+  Nothing moves in space, exports and exploded views follow the new tree, and Reset structure
+  brings the file's own back (#47).
+- Names, tree and datum are kept per file, never written to the file you opened, and undone with
+  Ctrl/⌘+Z like a colour or a material.
+
+### Changed and fixed
+
+- **Section panel**: symbols with names under them, and one Flip in place of Flip and View
+  opposite side: it keeps the other half, and a view square to the cut turns to go on showing it.
+- **Restart to update keeps your work open**: the same windows and tabs come back, each file with
+  its view, selection, hidden and transparent parts, section, exploded layout, pinned
+  measurements and what was picked for Export and Drawing.
+- **Panels show all of their content**: the exploded view, Properties, Export and Drawing panels
+  no longer cut text and controls off at their edge, and Properties scrolls in a short window.
+- **The 3D view fills its panel** to the rounded edge, with no band around it.
+- **Exploded STEP export**: a part moved or left out in one copy of a sub-assembly no longer
+  changes the other copies (#50).
+- **Material and colour apply to everything selected**, not only the part clicked last. The
+  panel names the selection and shows Mixed where parts differ, and the right-click menus have
+  Set colour… and Set material…. A change is one undo step across the whole selection
+  (Ctrl/⌘+Z, or Undo in the panel) (#48).
+- **STEP exports carry colours**: the ones you set in Loupe, by colour or material, and the
+  file's own everywhere else, faces included, for a whole assembly as for single parts. Automatic
+  part colours stay on screen. When checked copies of one part share a file, it has the first
+  one's colour (#53).
+- **Copies of one part are recognised** when the file defines the part again in each
+  sub-assembly: they export as one file and All instances reaches all of them. Same-named parts
+  of another shape, mirrored ones included, stay apart (#51).
+- **Bodies of a multi-body part** show the colour the file gives each of them.
+- **Typed turns use the picked pivot**, and Turn by turns the whole selection by an exact angle
+  about the handle's axes (#49).
+- **Section**: the handle centres on the parts still shown (#56), a picked face no longer stays
+  tinted (#54), and Flip is a button (#55).
+- **Assembly tree**: Collapse all goes back to the first row, and the tree never rests scrolled
+  past its last one (#52).
+
+### Known limitations
+
+- Exported DXF files pass an independent DXF checker; they have not been opened in AutoCAD yet.
+- DXF files older than 2004 have no exact colors: the nearest standard CAD color is written.
+- Restart to update keeps your work when updating from this version on, not to it.
+- The apps are not code-signed, so macOS and Windows warn the first time.
+
 ## v0.1.6
 
 Faster opening, a reworked Measure tool that picks the axes of round features, sections

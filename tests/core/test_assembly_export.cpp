@@ -343,3 +343,101 @@ TEST_CASE("an exploded assembly exports as one STL mesh and as a drawing", "[exp
     REQUIRE(std::filesystem::exists(drawing.destination));
     CHECK(std::filesystem::file_size(drawing.destination) > 100);
 }
+
+namespace {
+
+// Two copies of a Unit sub-assembly, the second 200 mm along x. Each holds a Block at its
+// origin and a Lid 50 mm along y; the Block is 5 mm tall and the Lid 1 mm.
+std::filesystem::path writeRepeatedSubassembly(const std::filesystem::path& file)
+{
+    occ::handle<TDocStd_Document> document;
+    XCAFApp_Application::GetApplication()->NewDocument("MDTV-XCAF", document);
+    XCAFDoc_DocumentTool::SetLengthUnit(document, 1.0, UnitsMethods_LengthUnit_Millimeter);
+    const auto shapes = XCAFDoc_DocumentTool::ShapeTool(document->Main());
+    const auto block = named(shapes->AddShape(BRepPrimAPI_MakeBox(10.0, 10.0, 5.0).Shape(), false), "Block");
+    const auto lid = named(shapes->AddShape(BRepPrimAPI_MakeBox(10.0, 10.0, 1.0).Shape(), false), "Lid");
+    const auto unit = named(shapes->NewShape(), "Unit");
+    shapes->AddComponent(unit, block, at(0.0));
+    shapes->AddComponent(unit, lid, at(0.0, 50.0));
+    const auto root = named(shapes->NewShape(), "Machine");
+    shapes->AddComponent(root, unit, at(0.0));
+    shapes->AddComponent(root, unit, at(200.0));
+    shapes->UpdateAssemblies();
+    STEPCAFControl_Writer writer;
+    writer.SetNameMode(true);
+    REQUIRE(writer.Perform(document, file.string().c_str()));
+    return file;
+}
+
+// The low corners of every part of the given height, left to right.
+std::vector<std::array<double, 3>> cornersOfHeight(const loupe::import::ImportResult& imported, const double height)
+{
+    std::vector<std::array<double, 3>> corners;
+    for (const auto& bounds : placedBounds(imported))
+        if (std::abs(bounds.zMax - bounds.zMin - height) < 1e-3)
+            corners.push_back({std::round(bounds.xMin * 100) / 100 + 0.0, std::round(bounds.yMin * 100) / 100 + 0.0,
+                               std::round(bounds.zMin * 100) / 100 + 0.0});
+    std::sort(corners.begin(), corners.end());
+    return corners;
+}
+
+using Corners = std::vector<std::array<double, 3>>;
+
+} // namespace
+
+TEST_CASE("moving a part in one copy of a sub-assembly moves only that copy", "[export][assembly][exploded][copies]")
+{
+    ScopedDirectory directory("copies-move");
+    const auto imported = loupe::import::StepImporter{}.read(writeRepeatedSubassembly(directory.path() / "machine.step"));
+    REQUIRE(cornersOfHeight(imported, 5.0) == Corners{{0, 0, 0}, {200, 0, 0}});
+
+    for (const double x : {0.0, 200.0}) {
+        loupe::exporting::AssemblyExportRequest request;
+        request.destination = directory.path() / "moved.step";
+        request.moved.emplace(nodeNamed(imported, "Block", NodeKind::Occurrence, x).id, shiftedBy(0, 0, 30));
+        CHECK(loupe::exporting::AssemblyExporter{}.write(imported, request).partCount == 4);
+        const auto reread = loupe::import::StepImporter{}.read(request.destination);
+        CHECK(cornersOfHeight(reread, 5.0) == (x == 0.0 ? Corners{{0, 0, 30}, {200, 0, 0}} : Corners{{0, 0, 0}, {200, 0, 30}}));
+        CHECK(cornersOfHeight(reread, 1.0) == Corners{{0, 50, 0}, {200, 50, 0}});
+    }
+
+    // One whole copy moved, with a part moved further inside the other.
+    loupe::exporting::AssemblyExportRequest request;
+    request.destination = directory.path() / "both.step";
+    request.moved.emplace(nodeNamed(imported, "Unit", NodeKind::Subassembly, 200.0).id, shiftedBy(0, 7, 0));
+    request.moved.emplace(nodeNamed(imported, "Lid", NodeKind::Occurrence, 0.0).id, shiftedBy(0, 0, 9));
+    static_cast<void>(loupe::exporting::AssemblyExporter{}.write(imported, request));
+    const auto reread = loupe::import::StepImporter{}.read(request.destination);
+    CHECK(cornersOfHeight(reread, 5.0) == Corners{{0, 0, 0}, {200, 7, 0}});
+    CHECK(cornersOfHeight(reread, 1.0) == Corners{{0, 50, 9}, {200, 57, 0}});
+}
+
+TEST_CASE("leaving out a part of one copy keeps it in the other", "[export][assembly][copies]")
+{
+    ScopedDirectory directory("copies-exclude");
+    const auto imported = loupe::import::StepImporter{}.read(writeRepeatedSubassembly(directory.path() / "machine.step"));
+    for (const double x : {0.0, 200.0}) {
+        loupe::exporting::AssemblyExportRequest request;
+        request.destination = directory.path() / "stripped.step";
+        request.excludedNodeIds.insert(nodeNamed(imported, "Block", NodeKind::Occurrence, x).id);
+        const auto result = loupe::exporting::AssemblyExporter{}.write(imported, request);
+        CHECK(result.partCount == 3);
+        CHECK(result.removedCount == 1);
+        const auto reread = loupe::import::StepImporter{}.read(request.destination);
+        CHECK(cornersOfHeight(reread, 5.0) == Corners{{x == 0.0 ? 200.0 : 0.0, 0, 0}});
+        CHECK(cornersOfHeight(reread, 1.0) == Corners{{0, 50, 0}, {200, 50, 0}});
+    }
+
+    // Left out of both copies alike: both are counted, and the copies still share one part.
+    loupe::exporting::AssemblyExportRequest request;
+    request.destination = directory.path() / "both.step";
+    request.excludedNodeIds.insert(nodeNamed(imported, "Block", NodeKind::Occurrence, 0.0).id);
+    request.excludedNodeIds.insert(nodeNamed(imported, "Block", NodeKind::Occurrence, 200.0).id);
+    const auto result = loupe::exporting::AssemblyExporter{}.write(imported, request);
+    CHECK(result.partCount == 2);
+    CHECK(result.removedCount == 2);
+    const auto reread = loupe::import::StepImporter{}.read(request.destination);
+    CHECK(cornersOfHeight(reread, 5.0).empty());
+    CHECK(cornersOfHeight(reread, 1.0) == Corners{{0, 50, 0}, {200, 50, 0}});
+    CHECK(reread.definitionCount == 1);
+}

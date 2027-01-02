@@ -10,6 +10,7 @@
 #include "app/platform/WindowChrome.h"
 #include "app/render/CadEdgeGeometry.h"
 #include "app/render/HandleRingGeometry.h"
+#include "app/sheet/SheetView.h"
 #include "app/render/ExplodeLineGeometry.h"
 #include "app/render/MeshGeometry.h"
 #include "app/worker/WorkerLaunch.h"
@@ -101,6 +102,7 @@ int main(int argc, char* argv[])
     qmlRegisterType<loupe::app::render::MeshGeometry>("Loupe.App", 1, 0, "MeshGeometry");
     qmlRegisterType<loupe::app::render::CadEdgeGeometry>("Loupe.App", 1, 0, "CadEdgeGeometry");
     qmlRegisterType<loupe::app::render::HandleRingGeometry>("Loupe.App", 1, 0, "HandleRingGeometry");
+    qmlRegisterType<loupe::app::sheet::SheetView>("Loupe.App", 1, 0, "SheetView");
     qmlRegisterType<loupe::app::render::ExplodeLineGeometry>("Loupe.App", 1, 0, "ExplodeLineGeometry");
     // One per engine (the app has one). Checks GitHub for a newer release at launch (#3).
     qmlRegisterSingletonType<loupe::app::platform::UpdateController>("Loupe.App", 1, 0, "Updates",
@@ -121,7 +123,7 @@ int main(int argc, char* argv[])
     const auto finishWarmup = qScopeGuard([] { loupe::app::platform::finishGraphicsWarmup(); });
     // The import of the file Loupe was opened with starts now, in its own process, and runs
     // while the window below is built; the document that opens it takes the process over.
-    if (!selfCheck && !launchFiles.isEmpty()) loupe::app::worker::prelaunchWorker(launchFiles.constFirst());
+    if (!selfCheck && !launchFiles.isEmpty() && !loupe::app::sheet::SheetController::opens(launchFiles.constFirst())) loupe::app::worker::prelaunchWorker(launchFiles.constFirst());
     const auto discardUnclaimedImport = qScopeGuard([] { loupe::app::worker::discardPrelaunchedWorker(); });
     loupe::app::platform::FileOpenRouter fileOpenRouter;
     if (!selfCheck) fileOpenRouter.listenForOtherInstances();
@@ -141,6 +143,8 @@ int main(int argc, char* argv[])
     }
     fileOpenRouter.setWindow(engine.rootObjects().constFirst());
     fileOpenRouter.setWindowProvider([&windowManager] { return windowManager.preferredWindow(); });
+    // What was open when Loupe restarted to update, then any file it is opened with.
+    if (!selfCheck) windowManager.restoreSession(engine.rootObjects().constFirst());
     fileOpenRouter.open(launchFiles);
     loupe::app::platform::startupMark("launch files handed over");
     // Opening is synchronous, so a pre-launched import still unclaimed was refused.

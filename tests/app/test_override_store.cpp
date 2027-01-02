@@ -9,6 +9,7 @@ class OverrideStoreTest final : public QObject
 
 private slots:
     void sourceChangeInvalidatesOverride();
+    void assemblyEditsAreKeptPerFile();
     void proposalPreviewsBeforeApply();
 };
 
@@ -19,6 +20,19 @@ void OverrideStoreTest::sourceChangeInvalidatesOverride()
 
     QVERIFY(store.get({QStringLiteral("hash-a"), 100, 10}).has_value());
     QVERIFY(!store.get({QStringLiteral("hash-b"), 101, 11}).has_value());
+}
+
+void OverrideStoreTest::assemblyEditsAreKeptPerFile()
+{
+    loupe::app::cache::OverrideStore store(QStringLiteral(":memory:"));
+    const loupe::app::cache::SourceIdentity source{QStringLiteral("hash-a"), 100, 10};
+    QVERIFY(store.edits(source).isEmpty());
+    store.putEdits(source, QByteArrayLiteral("{\"a\":1}"));
+    store.putEdits(source, QByteArrayLiteral("{\"a\":\"é\"}"));
+    QCOMPARE(store.edits(source), QByteArrayLiteral("{\"a\":\"é\"}"));
+    QVERIFY(store.edits({QStringLiteral("hash-b"), 101, 11}).isEmpty());
+    store.putEdits(source, {});
+    QVERIFY(store.edits(source).isEmpty());
 }
 
 void OverrideStoreTest::proposalPreviewsBeforeApply()

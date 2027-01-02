@@ -1,11 +1,17 @@
 #include "app/platform/WindowManager.h"
 
 #include "app/ApplicationController.h"
+#include "app/DocumentTabs.h"
+#include "app/platform/SessionStore.h"
 
+#include <algorithm>
+
+#include <QGuiApplication>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickWindow>
+#include <QScreen>
 
 namespace loupe::app::platform {
 
@@ -78,6 +84,111 @@ QObject* WindowManager::openWindowWith(ApplicationController* document, QObject*
     });
     registerWindow(window);
     return window;
+}
+
+bool WindowManager::saveSession()
+{
+    QVariantList windows;
+    for (const auto& window : windows_) {
+        if (!window || !window->isVisible()) continue;
+        auto* documents = qobject_cast<DocumentTabs*>(window->property("documents").value<QObject*>());
+        if (!documents) continue;
+        QVariantList tabs;
+        int active = 0;
+        for (int index = 0; index < documents->count(); ++index) {
+            const auto state = documents->documentAt(index)->sessionState();
+            if (state.isEmpty()) continue;
+            if (index == documents->activeIndex()) active = static_cast<int>(tabs.size());
+            tabs.append(state);
+        }
+        if (tabs.isEmpty()) continue;
+        windows.append(QVariantMap{{QStringLiteral("tabs"), tabs}, {QStringLiteral("active"), active},
+                                   {QStringLiteral("geometry"), window->geometry()},
+                                   {QStringLiteral("maximized"), window->visibility() == QWindow::Maximized},
+                                   {QStringLiteral("fullScreen"), window->visibility() == QWindow::FullScreen}});
+    }
+    if (windows.isEmpty()) return false;
+    const SessionStore store(sessionPath_.isEmpty() ? SessionStore::defaultPath() : sessionPath_);
+    return store.save({{QStringLiteral("windows"), windows}});
+}
+
+void WindowManager::restoreSession(QObject* first)
+{
+    const SessionStore store(sessionPath_.isEmpty() ? SessionStore::defaultPath() : sessionPath_);
+    const auto windows = store.take().value(QStringLiteral("windows")).toList();
+    auto* target = qobject_cast<QQuickWindow*>(first);
+    if (!target) return;
+    QVector<QPointer<ApplicationController>> front;
+    QVector<QPointer<ApplicationController>> behind;
+    for (qsizetype number = 0; number < windows.size(); ++number) {
+        const auto state = windows.at(number).toMap();
+        const auto tabs = state.value(QStringLiteral("tabs")).toList();
+        if (tabs.isEmpty()) continue;
+        if (number > 0) {
+            // openWindowWith makes a window around a document; the tabs come after it.
+            auto* document = new ApplicationController;
+            target = qobject_cast<QQuickWindow*>(openWindowWith(document, first, 0, 0));
+            if (!target) {
+                delete document;
+                continue;
+            }
+        }
+        auto* documents = qobject_cast<DocumentTabs*>(target->property("documents").value<QObject*>());
+        if (!documents) continue;
+        // Back where it was, unless that screen is gone.
+        const auto geometry = state.value(QStringLiteral("geometry")).toRect();
+        const auto screens = QGuiApplication::screens();
+        if (geometry.isValid() && std::any_of(screens.cbegin(), screens.cend(), [&](const QScreen* screen) {
+                const auto shown = screen->availableGeometry().intersected(geometry);
+                return shown.width() > 200 && shown.height() > 100;
+            }))
+            target->setGeometry(geometry);
+        if (state.value(QStringLiteral("maximized")).toBool()) target->showMaximized();
+        else if (state.value(QStringLiteral("fullScreen")).toBool()) target->showFullScreen();
+
+        const auto active = std::clamp(state.value(QStringLiteral("active")).toInt(), 0, static_cast<int>(tabs.size()) - 1);
+        for (int index = 0; index < tabs.size(); ++index) {
+            auto* document = index == 0 ? documents->documentAt(0) : documents->add();
+            document->setSession(tabs.at(index).toMap());
+            (index == active ? front : behind).append(document);
+        }
+        // Adopted rather than added, so it has not had the settings every file starts with.
+        if (number > 0) emit documents->documentAdded(documents->documentAt(0));
+        documents->setActiveIndex(active);
+        connect(documents, &DocumentTabs::activeChanged, this, [this, documents] {
+            if (auto* document = documents->active(); document && document->sessionWaiting()) openWaiting(document);
+        });
+    }
+    waiting_ = front + behind;
+    openNextWaiting();
+}
+
+void WindowManager::openWaiting(ApplicationController* document)
+{
+    waiting_.removeAll(document);
+    document->openSession();
+}
+
+void WindowManager::openNextWaiting()
+{
+    if (opening_) disconnect(opening_, nullptr, this, nullptr);
+    opening_.clear();
+    while (!waiting_.isEmpty()) {
+        const auto document = waiting_.takeFirst();
+        // Closed meanwhile, or used for another file.
+        if (!document || !document->sessionWaiting()) continue;
+        document->openSession();
+        // Its file is gone, or will not open: it says so, and the next one goes on.
+        if (!document->importInProgress()) continue;
+        opening_ = document;
+        const auto proceed = [this, document] {
+            if (document && document == opening_ && !document->importInProgress()) openNextWaiting();
+        };
+        connect(document, &ApplicationController::importProgressChanged, this, proceed, Qt::QueuedConnection);
+        connect(document, &ApplicationController::documentStateChanged, this, proceed, Qt::QueuedConnection);
+        connect(document, &QObject::destroyed, this, [this] { openNextWaiting(); }, Qt::QueuedConnection);
+        return;
+    }
 }
 
 } // namespace loupe::app::platform

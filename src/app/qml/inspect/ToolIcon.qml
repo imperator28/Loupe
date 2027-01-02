@@ -288,6 +288,12 @@ Item {
             t: ""
         },
         // Measure modes. Two picks, then one, then the whole part.
+        // An arrow pointer: take what is clicked.
+        "pointer": {
+            s: "M5 3 L15.5 10.2 L10.8 11.2 L13.4 16.2 L11.2 17.3 L8.7 12.3 L5.4 15.6 Z",
+            f: "",
+            t: ""
+        },
         "measurePoints": {
             s: "M5.6 14.4 L14.4 5.6",
             f: "M4 14.2 A1.8 1.8 0 1 0 4.01 14.2 Z M16 2.2 A1.8 1.8 0 1 0 16.01 2.2 Z",
@@ -346,6 +352,84 @@ Item {
             f: "",
             t: ""
         },
+        // A coordinate system's planes, as the viewport shows them: X right, Y up, Z towards you.
+        "planeYZ": { b: 24, s: "M12 13 V3 M12 13 L20.7 18 M12 13 L3.3 18 M3.3 18 V8 L12 3", f: "", t: "M12 13 L3.3 18 V8 L12 3 Z" },
+        "planeZX": { b: 24, s: "M12 13 V3 M12 13 L20.7 18 M12 13 L3.3 18 M20.7 18 L12 23 L3.3 18", f: "", t: "M12 13 L20.7 18 L12 23 L3.3 18 Z" },
+        "planeXY": { b: 24, s: "M12 13 V3 M12 13 L20.7 18 M12 13 L3.3 18 M20.7 18 V8 L12 3", f: "", t: "M12 13 L20.7 18 V8 L12 3 Z" },
+        // A plane on a solid: take it from the model.
+        "planeFace": {
+            b: 24,
+            s: "M12 3 L20 7.5 V16.5 L12 21 L4 16.5 V7.5 Z M4 7.5 L12 12 L20 7.5 M12 12 V21",
+            f: "",
+            t: "M12 3 L20 7.5 L12 12 L4 7.5 Z"
+        },
+        // Look square at a plane.
+        "viewSquare": {
+            b: 24,
+            s: "M5 4 H19 V14 H5 Z M12 22 V17.2 M9.6 19.4 L12 17 L14.4 19.4",
+            f: "M12 7.8 A1.2 1.2 0 1 0 12.01 7.8 Z",
+            t: "M5 4 H19 V14 H5 Z"
+        },
+        // The other side of a cut: two halves and the way across.
+        "flip": {
+            b: 24,
+            s: "M12 3 V21 M9 7 L4 12 L9 17 Z M15 7 L20 12 L15 17 Z",
+            f: "",
+            t: "M15 7 L20 12 L15 17 Z"
+        },
+        // The other way along a line.
+        "reverse": {
+            b: 24,
+            s: "M4 9 H20 M16 5 L20 9 L16 13 M20 16 H4 M8 12.5 L4 16 L8 19.5",
+            f: "",
+            t: ""
+        },
+        "sectionOff": {
+            b: 24,
+            s: "M9 3 H19 A2 2 0 0 1 21 5 V15 M19.5 20.7 L19 21 H5 A2 2 0 0 1 3 19 V5 L3.3 4.5 M2.5 2.5 L21.5 21.5",
+            f: "",
+            t: ""
+        },
+        // A part's coordinate system taken over.
+        "matchAxes": {
+            b: 24,
+            s: "M8 15 V4 M8 15 L19 15 M8 15 L3 20 M5.8 6.2 L8 4 L10.2 6.2 M16.8 12.8 L19 15 L16.8 17.2",
+            f: "M8 13.4 A1.6 1.6 0 1 0 8.01 13.4 Z",
+            t: ""
+        },
+        // Editing a drawing: lines and marks as they come out.
+        "toolbarEdit": { b: 24, s: "M3 21 L4.1 16.3 L16.8 3.6 A2.1 2.1 0 0 1 19.8 3.6 L20.4 4.2 A2.1 2.1 0 0 1 20.4 7.2 L7.7 19.9 Z M14.5 5.9 L18.1 9.5", f: "", t: "" },
+        "editSelect": { b: 24, s: "M5 4 L19.5 11 L13 13.2 L10.6 20 Z", f: "", t: "" },
+        "editDimension": { b: 24, s: "M4 5 V19 M20 5 V19 M5 12 H19 M8 9 L5 12 L8 15 M16 9 L19 12 L16 15", f: "", t: "" },
+        "editText": { b: 24, s: "M5 7 V5 H19 V7 M12 5 V19 M9 19 H15", f: "", t: "" },
+        "editArrow": { b: 24, s: "M19 5 L5.5 18.5 M5 12 V19 H12", f: "", t: "" },
+        "editLine": { b: 24, s: "M5 19 L19 5", f: "M5 17.2 A1.8 1.8 0 1 0 5.01 17.2 Z M19 3.2 A1.8 1.8 0 1 0 19.01 3.2 Z", t: "" },
+        "editRectangle": { b: 24, s: "M4 6 H20 V18 H4 Z", f: "", t: "" },
+        "editCircle": { b: 24, s: "M12 4 A8 8 0 1 0 12.01 4 Z", f: "", t: "" },
+        "styleLetter": { b: 24, s: "M4.5 20 L12 4 L19.5 20 M7.3 14.5 H16.7", f: "", t: "" },
+        "styleSmaller": { b: 24, s: "M7.5 17 L12 7.5 L16.5 17 M9 13.8 H15", f: "", t: "" },
+        "styleLarger": { b: 24, s: "M5 19 L12 4.5 L19 19 M7.4 14 H16.6", f: "", t: "" },
+        "styleBold": { b: 24, s: "M7 5 H12.5 A3.4 3.4 0 0 1 12.5 11.8 H7 Z M7 11.8 H13.4 A3.6 3.6 0 0 1 13.4 19 H7 Z M8.4 5 V19", f: "", t: "" },
+        "styleItalic": { b: 24, s: "M10.2 5 H17.2 M6.8 19 H13.8 M13.7 5 L10.3 19", f: "", t: "" },
+        "styleCurve": { b: 24, s: "M5 18 C5 6 19 18 19 6", f: "M5 16.2 A1.8 1.8 0 1 0 5.01 16.2 Z M19 4.2 A1.8 1.8 0 1 0 19.01 4.2 Z", t: "" },
+        "styleMore": { b: 24, s: "", f: "M5.5 10.3 A1.7 1.7 0 1 0 5.51 10.3 Z M12 10.3 A1.7 1.7 0 1 0 12.01 10.3 Z M18.5 10.3 A1.7 1.7 0 1 0 18.51 10.3 Z", t: "" },
+        "styleLeft": { b: 24, s: "M4 6 H20 M4 12 H14 M4 18 H17", f: "", t: "" },
+        "styleCentre": { b: 24, s: "M4 6 H20 M7 12 H17 M5.5 18 H18.5", f: "", t: "" },
+        "styleRight": { b: 24, s: "M4 6 H20 M10 12 H20 M7 18 H20", f: "", t: "" },
+        "styleTurn": { b: 24, s: "M20 12 A8 8 0 1 1 17.66 6.34 L20 8.7 M20 3.7 V8.7 H15", f: "", t: "" },
+        "end-none": { b: 24, s: "M3 12 H21", f: "", t: "" },
+        "end-arrow": { b: 24, s: "M10 12 H21", f: "M2.5 12 L11.5 7 V17 Z", t: "" },
+        "end-open": { b: 24, s: "M3 12 H21 M9 6 L3 12 L9 18", f: "", t: "" },
+        "end-dot": { b: 24, s: "M7 12 H21", f: "M6.5 8 A4 4 0 1 0 6.51 8 Z", t: "" },
+        "end-ring": { b: 24, s: "M10.5 12 H21 M6.5 8 A4 4 0 1 0 6.51 8 Z", f: "", t: "" },
+        "end-square": { b: 24, s: "M7 12 H21", f: "M3 8 H11 V16 H3 Z", t: "" },
+        "end-diamond": { b: 24, s: "M7 12 H21", f: "M2 12 L7 7 L12 12 L7 17 Z", t: "" },
+        "end-bar": { b: 24, s: "M4 6 V18 M4 12 H21", f: "", t: "" },
+        "editUndo": { b: 24, s: "M8 5 L4 9 L8 13 M4 9 H14.5 A5 5 0 0 1 14.5 19 H9", f: "", t: "" },
+        "editRedo": { b: 24, s: "M16 5 L20 9 L16 13 M20 9 H9.5 A5 5 0 0 0 9.5 19 H15", f: "", t: "" },
+        "editRemove": { b: 24, s: "M4 7 H20 M9 7 V4.5 H15 V7 M6.5 7 L7.5 20 H16.5 L17.5 7 M10.3 11 V16 M13.7 11 V16", f: "", t: "" },
+        "editOriginal": { b: 24, s: "M6.5 3.5 H13.5 L17.5 7.5 V20.5 H6.5 Z M13.5 3.5 V7.5 H17.5", f: "", t: "" },
+        "editDone": { b: 24, s: "M4.5 12.5 L9.5 17.5 L19.5 7", f: "", t: "" },
         "capture": {
             s: "M3 7.5 H6.2 L7.7 5.5 H12.3 L13.8 7.5 H17 V15.5 H3 Z",
             f: "",

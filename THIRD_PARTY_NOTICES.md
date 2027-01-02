@@ -15,6 +15,8 @@ relinking materials required by the exact versions and linkage modes it ships.
 | Catch2 | Test framework | Boost Software License 1.0 |
 | xxHash | Hashing | BSD-2-Clause |
 | libpng | PNG capture encoding | libpng license |
+| ACadSharp, copyright (c) Albert Domenech | Reads DWG, in the separate `loupe-dwg` program | MIT |
+| .NET runtime, copyright (c) .NET Foundation and Contributors | Compiled into `loupe-dwg` | MIT; the parts it includes are listed in its own `THIRD-PARTY-NOTICES.TXT` |
 
 ## Distribution obligations
 

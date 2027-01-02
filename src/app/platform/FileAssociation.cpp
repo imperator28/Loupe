@@ -64,6 +64,9 @@ bool FileAssociation::registerForStepFiles()
         classes.setValue(key + QStringLiteral("/OpenWithProgids/") + kProgId, QString{});
         classes.setValue(QStringLiteral("Applications/Loupe.exe/SupportedTypes/") + key, QString{});
     }
+    // Offered under Open With for drawings, which keep the app they have.
+    for (const auto* extension : {".dxf", ".dwg"})
+        classes.setValue(QStringLiteral("Applications/Loupe.exe/SupportedTypes/") + QString::fromLatin1(extension), QString{});
     classes.setValue(QStringLiteral("Applications/Loupe.exe/shell/open/command/Default"),
                      QStringLiteral("\"%1\" \"%2\"").arg(executable(), QStringLiteral("%1")));
     classes.sync();

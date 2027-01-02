@@ -48,7 +48,9 @@ namespace {
 // material assignment don't treat unrelated sibling bodies as one part.
 // Bumped again (-8): an inch file is no longer misread as unresolved with a 1.0
 // factor, so a cached snapshot carries a unit decision export would get wrong.
-const auto kImporterVersion = QStringLiteral("step-importer-10");
+// -11: nodes say which part they are a copy of, and a solid of a multi-body part has its colour.
+// -13: nodes say where their own coordinate system is.
+const auto kImporterVersion = QStringLiteral("step-importer-13");
 const auto kMeshProfile = QStringLiteral("progressive-1");
 // Mesh payloads now contain the composed occurrence transform.  Keep older
 // local-coordinate payloads out of the replay cache.
@@ -56,12 +58,24 @@ const auto kMeshProfile = QStringLiteral("progressive-1");
 // -5: file colours are sRGB hex, no longer OCCT's linear values written as hex.
 const auto kGeometryCacheProfile = QStringLiteral("progressive-5-srgb-colours");
 constexpr auto kGeometryCacheMagic = "LGC1";
+constexpr qsizetype kAppearanceUndoLimit = 100;
 
 [[nodiscard]] std::optional<loupe::app::render::PartPaletteStyle> partPaletteStyle(const QString& mode)
 {
     return loupe::app::render::partPaletteStyleFromName(mode);
 }
 constexpr auto kWorkerConnectionAttempts = 4'800;
+
+// A drawing request with the user's names and tree. A drawing lies on its own sheet, so where
+// the file's origin is has no part in it.
+[[nodiscard]] QByteArray withStructure(const QByteArray& request, const loupe::app::edit::AssemblyEdits& edits)
+{
+    const auto structure = edits.exportStructure(false);
+    if (structure.isEmpty()) return request;
+    auto object = QJsonDocument::fromJson(request).object();
+    object.insert(QStringLiteral("structure"), structure);
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
 
 } // namespace
 
@@ -81,6 +95,42 @@ ApplicationController::ApplicationController(const QString& workerExecutable, co
     : QObject(parent)
     , workerExecutable_(workerExecutable)
 {
+    connect(&sheet_, &sheet::SheetController::opened, this, [this] {
+        forgetSession();
+        if (pendingUnitOverride_) sheet_.setUnit(*pendingUnitOverride_);
+        documentState_ = DocumentState::SheetReady;
+        markOpenMilestone(openViewMs_);
+        markOpenMilestone(openFullMs_);
+        setImportProgress(tr("Ready"), 1);
+        emit documentStateChanged();
+        recordOpen();
+    });
+    connect(&sheet_, &sheet::SheetController::failed, this, [this](const QString& message) {
+        forgetSession();
+        setErrorMessage(message);
+        documentState_ = DocumentState::Invalid;
+        setImportProgress({}, 1);
+        emit documentStateChanged();
+    });
+    // What is removed from and added to a drawing is kept beside it, as with a model's edits.
+    connect(&sheet_, &sheet::SheetController::editsChanged, this, [this] {
+        if (!overrideStore_ || !pendingSource_ || documentState_ != DocumentState::SheetReady || !sheet_.ready()) return;
+        const auto edits = sheet_.edits();
+        try {
+            overrideStore_->putEdits(*pendingSource_, edits.isEmpty() ? QByteArray{} : QJsonDocument(QJsonObject{{QStringLiteral("sheet"), edits}}).toJson(QJsonDocument::Compact));
+        } catch (const std::exception&) {
+            // The edits stand for as long as the file is open.
+        }
+    });
+    // A unit the user gives a drawing that has none is remembered for that file.
+    connect(&sheet_, &sheet::SheetController::unitChosen, this, [this](const QString& unit) {
+        if (!overrideStore_ || !pendingSource_ || documentState_ != DocumentState::SheetReady) return;
+        try {
+            overrideStore_->put(*pendingSource_, cache::UnitOverride{unit, 1.0, QStringLiteral("drawing")});
+        } catch (const std::exception&) {
+            // It stands for as long as the file is open.
+        }
+    });
     try {
         cacheStore_ = std::make_unique<cache::CacheStore>(cacheRoot, 512LL * 1024LL * 1024LL);
         overrideStore_ = std::make_unique<cache::OverrideStore>(QDir(cacheRoot).filePath(QStringLiteral("unit-overrides.sqlite")));
@@ -112,10 +162,7 @@ ApplicationController::ApplicationController(const QString& workerExecutable, co
             // while the worker retains the XCAF document and streams any settled replacements.
             return;
         }
-        applySnapshotToTree(snapshot);
-        snapshotJson_ = QString::fromUtf8(snapshot);
-        exportWorkspaceController_.replaceSnapshot(snapshotJson_);
-        drawingWorkspaceController_.replaceSnapshot(snapshotJson_);
+        openSnapshot(snapshot);
         if (cacheStore_ && pendingSource_) {
             const auto document = QJsonDocument::fromJson(snapshot).object();
             const cache::UnitDecision unit{document.value(QStringLiteral("effectiveUnit")).toString(), document.value(QStringLiteral("sourceToMillimeters")).toDouble(1.0)};
@@ -202,6 +249,8 @@ ApplicationController::ApplicationController(const QString& workerExecutable, co
             drawingWorkspaceController_.setDocumentReady(true);
             saveGeometryCache();
             markOpenMilestone(openFullMs_);
+            // From the cache, its own replay does this once every part is there.
+            if (geometryReplayQueue_.isEmpty()) applySession();
             // The importer's own timings follow the last progress; record once they are in.
             const auto request = activeRequestId_;
             QTimer::singleShot(1500, this, [this, request] { if (request == activeRequestId_) recordOpen(); });
@@ -292,7 +341,13 @@ ApplicationController::ApplicationController(const QString& workerExecutable, co
     });
     connect(&exportWorkspaceController_, &exporting::ExportWorkspaceController::executeRequested,
             this, [this](const QByteArray& planJson, const QString& fingerprint) {
-        activeExportRequestId_ = workerClient_.executeExportPlan(planJson, fingerprint);
+        // The reviewed plan decides the files; the colours the user set go along with it.
+        auto plan = QJsonDocument::fromJson(planJson).object();
+        QJsonObject colors;
+        for (const auto& [nodeId, color] : userColors()) colors.insert(nodeId, color);
+        plan.insert(QStringLiteral("colors"), colors);
+        plan.insert(QStringLiteral("structure"), assemblyEditor_.edits().exportStructure(true));
+        activeExportRequestId_ = workerClient_.executeExportPlan(QJsonDocument(plan).toJson(QJsonDocument::Compact), fingerprint);
         exportWorkspaceController_.setExportRequestId(activeExportRequestId_);
     });
     connect(&exportWorkspaceController_, &exporting::ExportWorkspaceController::cancelRequested,
@@ -337,7 +392,7 @@ ApplicationController::ApplicationController(const QString& workerExecutable, co
     });
     connect(&drawingWorkspaceController_, &drawing::DrawingWorkspaceController::executeRequested,
             this, [this](const QByteArray& planJson, const QString& fingerprint) {
-        activeDrawingRequestId_ = workerClient_.executeDrawingPlan(planJson, fingerprint);
+        activeDrawingRequestId_ = workerClient_.executeDrawingPlan(withStructure(planJson, assemblyEditor_.edits()), fingerprint);
         drawingWorkspaceController_.setExportRequestId(activeDrawingRequestId_);
     });
     connect(&drawingWorkspaceController_, &drawing::DrawingWorkspaceController::cancelRequested,
@@ -345,7 +400,7 @@ ApplicationController::ApplicationController(const QString& workerExecutable, co
     connect(&drawingWorkspaceController_, &drawing::DrawingWorkspaceController::previewRequested,
             this, [this](const QByteArray& requestJson, const int revision) {
         activeDrawingPreviewRevision_ = revision;
-        activeDrawingPreviewRequestId_ = workerClient_.requestDrawingPreview(requestJson, revision);
+        activeDrawingPreviewRequestId_ = workerClient_.requestDrawingPreview(withStructure(requestJson, assemblyEditor_.edits()), revision);
     });
     connect(&drawingWorkspaceController_, &drawing::DrawingWorkspaceController::previewCanceled,
             this, [this](const int revision) {
@@ -398,6 +453,39 @@ ApplicationController::ApplicationController(const QString& workerExecutable, co
         }
         if (changed) emit componentPropertiesChanged();
     });
+    connect(&assemblyEditor_, &edit::AssemblyEditor::treeChanged, this, &ApplicationController::showEditedTree);
+    connect(&assemblyEditor_, &edit::AssemblyEditor::editsChanged, this, [this] {
+        if (!overrideStore_ || !pendingSource_) return;
+        const auto edits = assemblyEditor_.edits().toJson();
+        try {
+            overrideStore_->putEdits(*pendingSource_, edits.isEmpty() ? QByteArray{} : QJsonDocument(edits).toJson(QJsonDocument::Compact));
+        } catch (const std::exception&) {
+            // The edits stand for as long as the file is open.
+        }
+    });
+    connect(&assemblyEditor_, &edit::AssemblyEditor::selectRequested, this, [this](const QStringList& ids) {
+        setSelection(ids, ids.value(0));
+    });
+    connect(&assemblyEditor_, &edit::AssemblyEditor::edited, this, [this] {
+        if (appearanceRedo_.isEmpty()) return;
+        appearanceRedo_.clear();
+        emit componentPropertiesChanged();
+    });
+    connect(&assemblyEditor_, &edit::AssemblyEditor::changed, this, [this] {
+        // Read in the datum, a measurement says where things are in the file to be written.
+        QMatrix4x4 frame;
+        if (assemblyEditor_.readInDatum()) {
+            const auto x = assemblyEditor_.datumX();
+            const auto y = assemblyEditor_.datumY();
+            const auto z = assemblyEditor_.datumZ();
+            const auto shift = assemblyEditor_.datumShift();
+            frame = QMatrix4x4(x.x(), x.y(), x.z(), shift.x(), y.x(), y.y(), y.z(), shift.y(),
+                               z.x(), z.y(), z.z(), shift.z(), 0.0F, 0.0F, 0.0F, 1.0F);
+        }
+        measurementController_.setReadingFrame(frame);
+        emit editHistoryChanged();
+    });
+    connect(this, &ApplicationController::componentPropertiesChanged, this, &ApplicationController::editHistoryChanged);
     importProgressTimer_.setInterval(1'000);
     connect(&importProgressTimer_, &QTimer::timeout, this, [this] {
         if (!importInProgress_) return;
@@ -550,12 +638,15 @@ void ApplicationController::openFile(const QUrl& file)
     }
     const QFileInfo sourceFile(file.toLocalFile());
     const auto suffix = sourceFile.suffix().toLower();
-    if (suffix != QStringLiteral("step") && suffix != QStringLiteral("stp")) {
-        setErrorMessage(tr("Loupe can open STEP files with a .step or .stp extension."));
+    const auto sheet = sheet::SheetController::opens(sourceFile.fileName());
+    if (!sheet && suffix != QStringLiteral("step") && suffix != QStringLiteral("stp")) {
+        setErrorMessage(tr("Loupe opens STEP (.step, .stp), DXF and DWG files."));
         documentState_ = DocumentState::Invalid;
         emit documentStateChanged();
         return;
     }
+    isSheet_ = sheet;
+    sheet_.close();
     viewerPresentation_ = ViewerPresentation::Full;
     sectionController_.setEnabled(false);
     measurementController_.clearPicks();
@@ -569,6 +660,8 @@ void ApplicationController::openFile(const QUrl& file)
     setActiveNodeId({});
     assemblyTreeModel_.replaceSnapshot({});
     pendingPath_ = sourceFile.absoluteFilePath();
+    // Another file opened in a tab that was to come back to one.
+    if (!session_.isEmpty() && (sessionWaiting_ || pendingPath_ != session_.value(QStringLiteral("path")).toString())) forgetSession();
     // Opening time starts now, as the user sees it.
     openClock_.start();
     openViewMs_ = openPreviewMs_ = openFullMs_ = -1;
@@ -590,11 +683,12 @@ void ApplicationController::openFile(const QUrl& file)
     }
     pendingUnitOverride_.reset();
     if (overrideStore_) {
-        if (const auto stored = overrideStore_->get(*pendingSource_); stored && (stored->unit == QStringLiteral("mm") || stored->unit == QStringLiteral("in"))) {
+        if (const auto stored = overrideStore_->get(*pendingSource_); stored && (isSheet_ || stored->unit == QStringLiteral("mm") || stored->unit == QStringLiteral("in"))) {
             pendingUnitOverride_ = stored->unit;
         }
     }
     snapshotJson_.clear();
+    assemblyEditor_.close();
     exportWorkspaceController_.reset();
     drawingWorkspaceController_.reset();
     // Output goes beside the file by default ("<name> export", "<name> drawings"), or under
@@ -623,6 +717,7 @@ void ApplicationController::openFile(const QUrl& file)
     geometryByNode_.clear();
     parentByNode_.clear();
     definitionByNode_.clear();
+    partByNode_.clear();
     visibilityModel_.setNodes({});
     opacityByNode_.clear();
     transparentWithoutEdges_.clear();
@@ -641,6 +736,8 @@ void ApplicationController::openFile(const QUrl& file)
     autoPartColorByKey_.clear();
     displayNameByNode_.clear();
     persistedAppearanceByKey_.clear();
+    appearanceUndo_.clear();
+    appearanceRedo_.clear();
     modelExtentMm_ = 0.0;
     effectiveUnit_ = QStringLiteral("mm");
     connectionAttempts_ = 0;
@@ -658,12 +755,13 @@ void ApplicationController::openFile(const QUrl& file)
     emit modelExtentChanged();
     emit effectiveUnitChanged();
     emit cacheHitChanged();
+    if (isSheet_) {
+        openSheet();
+        return;
+    }
     if (cacheStore_ && !pendingUnitOverride_) {
         if (const auto cached = cacheStore_->readSnapshotForSource(*pendingSource_, kImporterVersion, kMeshProfile)) {
-            applySnapshotToTree(*cached);
-            snapshotJson_ = QString::fromUtf8(*cached);
-            exportWorkspaceController_.replaceSnapshot(snapshotJson_);
-            drawingWorkspaceController_.replaceSnapshot(snapshotJson_);
+            openSnapshot(*cached);
             documentState_ = DocumentState::TreeReady;
             cacheHit_ = true;
             emit snapshotChanged();
@@ -721,6 +819,17 @@ void ApplicationController::openFile(const QUrl& file)
     workerProcess_->start(launchWorker, {QStringLiteral("--server-name"), serverName_});
 }
 
+// A 2D drawing: read in this process, in well under a second, so there is no importer to start.
+void ApplicationController::openSheet()
+{
+    setImportProgress(tr("Opening drawing"), 0.1);
+    emit documentStateChanged();
+    QJsonObject edits;
+    if (overrideStore_ && pendingSource_) edits = QJsonDocument::fromJson(overrideStore_->edits(*pendingSource_)).object().value(QStringLiteral("sheet")).toObject();
+    sheet_.open(pendingPath_);
+    sheet_.setEdits(edits);
+}
+
 void ApplicationController::cancelImport()
 {
     if (!importInProgress_) return;
@@ -736,6 +845,11 @@ void ApplicationController::fitView()
 void ApplicationController::viewNormalToFace()
 {
     emit viewNormalToFaceRequested();
+}
+
+void ApplicationController::requestDatum()
+{
+    emit datumRequested();
 }
 
 void ApplicationController::requestExplodedExport()
@@ -937,35 +1051,37 @@ void ApplicationController::recordOpen()
 QString ApplicationController::saveDisplayState(const QString& name)
 {
     if (geometryByNode_.isEmpty()) return {};
-    QJsonArray hidden;
-    QJsonArray transparent;
-    QJsonObject opacity;
-    QJsonArray withoutEdges;
-    int hiddenCount = 0;
-    int transparentCount = 0;
-    for (auto it = geometryByNode_.cbegin(); it != geometryByNode_.cend(); ++it) {
-        const auto& nodeId = it.key();
-        if (!visibilityModel_.isVisible(nodeId)) {
-            hidden.append(nodeId);
-            ++hiddenCount;
-        } else if (visibilityModel_.isGhosted(nodeId)) {
-            transparent.append(nodeId);
-            ++transparentCount;
-            if (opacityByNode_.contains(nodeId)) opacity.insert(nodeId, opacityByNode_.value(nodeId));
-            if (transparentWithoutEdges_.contains(nodeId)) withoutEdges.append(nodeId);
-        }
-    }
+    const auto state = displayState();
+    const auto hiddenCount = state.value(QStringLiteral("hidden")).toList().size();
+    const auto transparentCount = state.value(QStringLiteral("transparent")).toList().size();
     QStringList parts;
     if (viewerPresentation_ == ViewerPresentation::Isolate) parts << tr("Isolated");
     if (hiddenCount > 0) parts << tr("%1 hidden").arg(hiddenCount);
     if (transparentCount > 0) parts << tr("%1 transparent").arg(transparentCount);
-    const auto summary = parts.isEmpty() ? tr("Everything shown") : parts.join(QStringLiteral(" · "));
-    return savedViews_.add(QStringLiteral("display"), name, summary,
-                           {{QStringLiteral("hidden"), hidden.toVariantList()},
-                            {QStringLiteral("transparent"), transparent.toVariantList()},
-                            {QStringLiteral("opacity"), opacity.toVariantMap()},
-                            {QStringLiteral("withoutEdges"), withoutEdges.toVariantList()},
-                            {QStringLiteral("presentation"), static_cast<int>(viewerPresentation_)}});
+    return savedViews_.add(QStringLiteral("display"), name, parts.isEmpty() ? tr("Everything shown") : parts.join(QStringLiteral(" · ")), state);
+}
+
+QVariantMap ApplicationController::displayState() const
+{
+    QVariantList hidden;
+    QVariantList transparent;
+    QVariantMap opacity;
+    QVariantList withoutEdges;
+    for (auto it = geometryByNode_.cbegin(); it != geometryByNode_.cend(); ++it) {
+        const auto& nodeId = it.key();
+        if (!visibilityModel_.isVisible(nodeId)) {
+            hidden.append(nodeId);
+        } else if (visibilityModel_.isGhosted(nodeId)) {
+            transparent.append(nodeId);
+            if (opacityByNode_.contains(nodeId)) opacity.insert(nodeId, opacityByNode_.value(nodeId));
+            if (transparentWithoutEdges_.contains(nodeId)) withoutEdges.append(nodeId);
+        }
+    }
+    return {{QStringLiteral("hidden"), hidden},
+            {QStringLiteral("transparent"), transparent},
+            {QStringLiteral("opacity"), opacity},
+            {QStringLiteral("withoutEdges"), withoutEdges},
+            {QStringLiteral("presentation"), static_cast<int>(viewerPresentation_)}};
 }
 
 QString ApplicationController::saveExplodeLayout(const QString& name)
@@ -1000,6 +1116,12 @@ bool ApplicationController::applyDisplayState(const QString& id)
 {
     const auto state = savedViews_.data(id);
     if (state.isEmpty()) return false;
+    applyDisplay(state);
+    return true;
+}
+
+void ApplicationController::applyDisplay(const QVariantMap& state)
+{
     QSet<QString> hidden;
     QSet<QString> transparent;
     for (const auto& value : state.value(QStringLiteral("hidden")).toList()) hidden.insert(value.toString());
@@ -1021,7 +1143,88 @@ bool ApplicationController::applyDisplayState(const QString& id)
     // Opacity and edges may have changed with nothing else: redraw either way.
     ++visibilityRevision_;
     emit visibilityChanged();
-    return true;
+}
+
+QVariantMap ApplicationController::sessionState()
+{
+    // Not open again yet: still as it was left.
+    if (!session_.isEmpty()) return session_;
+    if (documentPath_.isEmpty()) return {};
+    QVariantMap state{{QStringLiteral("path"), documentPath_},
+                      {QStringLiteral("workspace"), static_cast<int>(workspace_)}};
+    if (documentState_ == DocumentState::SheetReady && pendingSource_) {
+        state.insert(QStringLiteral("source"), pendingSource_->hash);
+        state.insert(QStringLiteral("sheet"), sheet_.state());
+    }
+    if (documentState_ != DocumentState::TreeReady || !pendingSource_) return state;
+    sessionCamera_.clear();
+    emit sessionStateRequested();
+    state.insert({{QStringLiteral("source"), pendingSource_->hash},
+                  {QStringLiteral("upAxis"), upAxis_},
+                  {QStringLiteral("camera"), sessionCamera_},
+                  {QStringLiteral("selected"), selectedNodeIds_},
+                  {QStringLiteral("active"), activeNodeId_},
+                  {QStringLiteral("display"), displayState()},
+                  {QStringLiteral("unselectable"), QStringList(unselectableNodes_.cbegin(), unselectableNodes_.cend())},
+                  {QStringLiteral("section"), sectionController_.state()},
+                  {QStringLiteral("pins"), measurementController_.pinnedResults()},
+                  {QStringLiteral("export"), exportWorkspaceController_.state()},
+                  {QStringLiteral("drawing"), drawingWorkspaceController_.state()}});
+    if (explodeController_.exploded())
+        state.insert({{QStringLiteral("layout"), explodeController_.layoutSnapshot()},
+                      {QStringLiteral("layoutShown"), explodeController_.blend() > 0.5}});
+    return state;
+}
+
+void ApplicationController::setSession(const QVariantMap& state)
+{
+    session_ = state;
+    sessionWaiting_ = !state.isEmpty();
+    documentPath_ = state.value(QStringLiteral("path")).toString();
+    emit documentNameChanged();
+}
+
+void ApplicationController::openSession()
+{
+    if (!sessionWaiting_) return;
+    sessionWaiting_ = false;
+    setUpAxis(session_.value(QStringLiteral("upAxis")).toString());
+    setWorkspace(static_cast<Workspace>(std::clamp(session_.value(QStringLiteral("workspace")).toInt(), 0, static_cast<int>(Workspace::Drawing))));
+    restoredCamera_ = session_.value(QStringLiteral("camera")).toMap();
+    emit restoredCameraChanged();
+    sheet_.restoreState(session_.value(QStringLiteral("sheet")).toMap());
+    openFile(QUrl::fromLocalFile(documentPath_));
+    // The file has changed since: what was picked on it may be somewhere else now.
+    if (pendingSource_ && pendingSource_->hash != session_.value(QStringLiteral("source")).toString()) forgetSession();
+}
+
+void ApplicationController::forgetSession()
+{
+    session_.clear();
+    sessionWaiting_ = false;
+    if (restoredCamera_.isEmpty()) return;
+    restoredCamera_.clear();
+    emit restoredCameraChanged();
+}
+
+void ApplicationController::applySession()
+{
+    if (session_.isEmpty() || sessionWaiting_ || documentState_ != DocumentState::TreeReady) return;
+    const auto state = std::exchange(session_, {});
+    applyDisplay(state.value(QStringLiteral("display")).toMap());
+    for (const auto& nodeId : state.value(QStringLiteral("unselectable")).toStringList()) unselectableNodes_.insert(nodeId);
+    if (const auto layout = state.value(QStringLiteral("layout")).toMap(); !layout.isEmpty() && explodeController_.restoreLayout(layout))
+        explodeController_.setBlend(state.value(QStringLiteral("layoutShown")).toBool() ? 1.0 : 0.0);
+    sectionController_.restoreState(state.value(QStringLiteral("section")).toMap());
+    measurementController_.restorePinned(state.value(QStringLiteral("pins")).toList());
+    auto selected = state.value(QStringLiteral("selected")).toStringList();
+    selected.removeIf([this](const QString& nodeId) { return !parentByNode_.contains(nodeId); });
+    setSelection(selected, state.value(QStringLiteral("active")).toString());
+    exportWorkspaceController_.restoreState(state.value(QStringLiteral("export")).toMap());
+    drawingWorkspaceController_.restoreState(state.value(QStringLiteral("drawing")).toMap());
+    const auto camera = restoredCamera_;
+    forgetSession();
+    emit sessionRestored(camera);
 }
 
 void ApplicationController::resetDisplayState()
@@ -1355,7 +1558,10 @@ void ApplicationController::replayGeometryChunk()
             geometryReplayIndex_ = 0;
             if (previewGeometryReceived_) emit importProgressChanged();
             // From the cache, every part is on screen once its geometry is replayed.
-            if (cachedGeometryLoaded_) markOpenMilestone(openPreviewMs_);
+            if (cachedGeometryLoaded_) {
+                markOpenMilestone(openPreviewMs_);
+                applySession();
+            }
             return;
         }
         auto entry = std::move(geometryReplayQueue_[geometryReplayIndex_++]);
@@ -1449,16 +1655,20 @@ bool ApplicationController::exportAssemblyWithoutHiddenParts(const QUrl& destina
 {
     if (activeAssemblyExportRequestId_ != 0 || documentState_ != DocumentState::TreeReady || importInProgress_) return false;
     if (!destination.isLocalFile()) return false;
-    QStringList hidden;
+    protocol::ExportAssembly request;
+    request.destination = destination.toLocalFile();
     for (auto it = geometryByNode_.cbegin(); it != geometryByNode_.cend(); ++it)
-        if (!visibilityModel_.isVisible(it.key())) hidden.append(it.key());
+        if (!visibilityModel_.isVisible(it.key())) request.excludedNodeIds.append(it.key());
+    request.outputUnit = effectiveUnit_;
+    request.colors = userColors();
+    request.structure = assemblyEditor_.edits().exportStructure(true);
     assemblyExportMessage_.clear();
     assemblyExportSucceeded_ = false;
     activeAssemblyExportExploded_ = false;
     assemblyExportStageKey_ = QStringLiteral("copy");
     assemblyExportProgress_ = 0.0;
     emit assemblyExportProgressChanged();
-    activeAssemblyExportRequestId_ = workerClient_.exportAssembly(destination.toLocalFile(), hidden, effectiveUnit_);
+    activeAssemblyExportRequestId_ = workerClient_.exportAssembly(std::move(request));
     emit assemblyExportChanged();
     return true;
 }
@@ -1491,6 +1701,9 @@ bool ApplicationController::exportExplodedAssembly(const QUrl& destination, cons
         if (!visibilityModel_.isVisible(it.key())) request.excludedNodeIds.append(it.key());
     request.outputUnit = effectiveUnit_;
     request.format = format;
+    // The mesh and drawing formats have no part colours.
+    if (format == QStringLiteral("step")) request.colors = userColors();
+    request.structure = assemblyEditor_.edits().exportStructure(format == QStringLiteral("step") || format == QStringLiteral("stl"));
     const auto& transforms = explodeController_.ownTransforms();
     for (auto it = transforms.cbegin(); it != transforms.cend(); ++it) {
         const auto rotation = QQuaternion::fromRotationMatrix(it.value().toGenericMatrix<3, 3>()).normalized();
@@ -1527,7 +1740,6 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
 {
     const auto document = QJsonDocument::fromJson(snapshot);
     if (!document.isObject()) return;
-    const auto nodes = document.object().value(QStringLiteral("nodes")).toArray();
     const auto importedUnit = document.object().value(QStringLiteral("effectiveUnit")).toString();
     if (importedUnit == QStringLiteral("mm") || importedUnit == QStringLiteral("in")) {
         if (effectiveUnit_ != importedUnit) {
@@ -1537,9 +1749,6 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
         measurementController_.setEffectiveUnit(effectiveUnit_);
     }
     geometryByNode_.clear();
-    parentByNode_.clear();
-    definitionByNode_.clear();
-    displayNameByNode_.clear();
     double modelExtent = 0.0;
     QStringList geometryInTreeOrder;
     for (const auto& value : document.object().value(QStringLiteral("geometry")).toArray()) {
@@ -1558,11 +1767,73 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
         modelExtentMm_ = modelExtent;
         emit modelExtentChanged();
     }
+    applyTree(document.object(), false);
+    // One palette slot per part, so every instance of a repeated part shares a
+    // colour, taken in tree order so neighbouring parts sit far apart in the palette walk.
+    partColorKeys_.clear();
+    QSet<QString> seenPartColorKeys;
+    for (const auto& nodeId : geometryInTreeOrder) {
+        const auto key = partByNode_.value(nodeId, nodeId);
+        if (!seenPartColorKeys.contains(key)) {
+            seenPartColorKeys.insert(key);
+            partColorKeys_.append(key);
+        }
+    }
+    rebuildPartColorOrder();
+    loadAppearanceOverrides();
+    applyActiveGeometryToMeasurement();
+}
+
+void ApplicationController::openSnapshot(const QByteArray& snapshot)
+{
+    applySnapshotToTree(snapshot);
+    QJsonObject saved;
+    if (overrideStore_ && pendingSource_) saved = QJsonDocument::fromJson(overrideStore_->edits(*pendingSource_)).object();
+    assemblyEditor_.open(snapshot, saved);
+    const auto& edits = assemblyEditor_.edits();
+    const auto shown = edits.restructured() || edits.renamed() ? edits.displaySnapshot() : snapshot;
+    if (shown != snapshot) applyTree(QJsonDocument::fromJson(shown).object(), true);
+    snapshotJson_ = QString::fromUtf8(shown);
+    exportWorkspaceController_.replaceSnapshot(snapshotJson_);
+    drawingWorkspaceController_.replaceSnapshot(snapshotJson_);
+}
+
+void ApplicationController::showEditedTree()
+{
+    const auto snapshot = assemblyEditor_.edits().displaySnapshot();
+    applyTree(QJsonDocument::fromJson(snapshot).object(), true);
+    snapshotJson_ = QString::fromUtf8(snapshot);
+    exportWorkspaceController_.updateSnapshot(snapshotJson_);
+    drawingWorkspaceController_.updateSnapshot(snapshotJson_);
+    // A sub-assembly that was dissolved, or whose making was undone, is not selected any more.
+    auto selected = selectedNodeIds_;
+    selected.removeIf([this](const QString& nodeId) { return !parentByNode_.contains(nodeId); });
+    setSelection(selected, activeNodeId_);
+    applyActiveGeometryToMeasurement();
+    emit treeEdited();
+    emit selectionChanged();
+    emit visibilityChanged();
+    emit componentPropertiesChanged();
+}
+
+void ApplicationController::applyTree(const QJsonObject& document, const bool rearranged)
+{
+    const auto nodes = document.value(QStringLiteral("nodes")).toArray();
+    parentByNode_.clear();
+    definitionByNode_.clear();
+    partByNode_.clear();
+    displayNameByNode_.clear();
+    placementByNode_.clear();
+    const auto partIdOf = [](const QJsonObject& node) {
+        return node.value(QStringLiteral("partId")).toString(node.value(QStringLiteral("definitionId")).toString());
+    };
     QHash<QString, int> quantities;
     for (const auto& value : nodes) {
         const auto object = value.toObject();
-        const auto definitionId = object.value(QStringLiteral("definitionId")).toString();
-        if (!definitionId.isEmpty()) ++quantities[definitionId];
+        // The definition's own row is not a copy of the part.
+        if (object.value(QStringLiteral("kind")).toInt() == static_cast<int>(domain::NodeKind::Definition)) continue;
+        const auto partId = partIdOf(object);
+        if (!partId.isEmpty()) ++quantities[partId];
     }
     struct TreeSourceNode {
         QString id;
@@ -1570,6 +1841,8 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
         int kind{};
         QString name;
         QString definitionId;
+        QString partId;
+        QString sourceName;
         bool hasChildren{};
         bool isImplementationWrapper{};
     };
@@ -1586,7 +1859,14 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
             object.value(QStringLiteral("kind")).toInt(),
             object.value(QStringLiteral("name")).toString(),
             object.value(QStringLiteral("definitionId")).toString(),
+            partIdOf(object),
+            object.value(QStringLiteral("sourceName")).toString(object.value(QStringLiteral("name")).toString()),
         };
+        if (const auto placement = object.value(QStringLiteral("placement")).toArray(); placement.size() == 12) {
+            QVector<float> values;
+            for (const auto& entry : placement) values.append(static_cast<float>(entry.toDouble()));
+            placementByNode_.insert(node.id, values);
+        }
         treeSourceNodes.push_back(std::move(node));
     }
     QHash<QString, int> treeSourceIndex;
@@ -1597,16 +1877,9 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
         const auto parentIndex = treeSourceIndex.value(treeSourceNodes.at(index).parentId, -1);
         if (parentIndex >= 0) treeSourceNodes[parentIndex].hasChildren = true;
     }
-    const auto isImplementationName = [](const QString& name) {
-        static const QSet<QString> implementationNames{
-            QStringLiteral("SOLID"), QStringLiteral("COMPOUND"), QStringLiteral("COMPSOLID"),
-            QStringLiteral("SHELL"), QStringLiteral("WIRE"), QStringLiteral("FACE"),
-            QStringLiteral("EDGE"), QStringLiteral("VERTEX"),
-        };
-        return implementationNames.contains(name.trimmed().toUpper());
-    };
+    using edit::isImplementationName;
     for (auto& node : treeSourceNodes) {
-        node.isImplementationWrapper = node.hasChildren && isImplementationName(node.name);
+        node.isImplementationWrapper = node.hasChildren && isImplementationName(node.sourceName);
     }
     const auto visibleParentId = [&treeSourceNodes, &treeSourceIndex](QString parentId) {
         while (!parentId.isEmpty()) {
@@ -1619,7 +1892,8 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
     std::vector<models::AssemblyTreeModel::SnapshotNode> treeNodes;
     treeNodes.reserve(static_cast<std::size_t>(treeSourceNodes.size()));
     for (const auto& node : treeSourceNodes) {
-        const auto displayName = !node.hasChildren && isImplementationName(node.name) ? QStringLiteral("Body") : node.name;
+        const auto displayName = !node.hasChildren && node.kind != static_cast<int>(domain::NodeKind::Subassembly) && isImplementationName(node.name)
+            ? QStringLiteral("Body") : node.name;
         // Every node's ancestor-chain entry is kept regardless of whether it's
         // shown as its own row below -- mass/volume aggregation, hide/isolate,
         // and isNodeSelected all walk parentByNode_ generically, and an
@@ -1629,13 +1903,14 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
         parentByNode_.insert(node.id, node.parentId);
         displayNameByNode_.insert(node.id, displayName);
         if (!node.definitionId.isEmpty()) definitionByNode_.insert(node.id, node.definitionId);
+        if (!node.partId.isEmpty()) partByNode_.insert(node.id, node.partId);
         if (node.isImplementationWrapper) continue;
         treeNodes.push_back({
             node.id,
             visibleParentId(node.parentId),
             QString::number(node.kind),
             displayName,
-            quantities.value(node.definitionId),
+            quantities.value(node.partId),
         });
     }
     assemblyTreeModel_.replaceSnapshot(treeNodes);
@@ -1643,21 +1918,8 @@ void ApplicationController::applySnapshotToTree(const QByteArray& snapshot)
     // tree moves as a whole and auto-explode comes apart level by level as the tree reads.
     QHash<QString, QString> explodeParents;
     for (const auto& node : treeSourceNodes) explodeParents.insert(node.id, visibleParentId(node.parentId));
-    explodeController_.setHierarchy(explodeParents);
-    // One palette slot per part definition, so every instance of a repeated part shares a
-    // colour, taken in tree order so neighbouring parts sit far apart in the palette walk.
-    partColorKeys_.clear();
-    QSet<QString> seenPartColorKeys;
-    for (const auto& nodeId : geometryInTreeOrder) {
-        const auto key = definitionByNode_.value(nodeId, nodeId);
-        if (!seenPartColorKeys.contains(key)) {
-            seenPartColorKeys.insert(key);
-            partColorKeys_.append(key);
-        }
-    }
-    rebuildPartColorOrder();
-    loadAppearanceOverrides();
-    applyActiveGeometryToMeasurement();
+    if (rearranged) explodeController_.rearrange(explodeParents);
+    else explodeController_.setHierarchy(explodeParents);
 }
 
 QStringList ApplicationController::geometryNodesForAction(const QString& nodeId) const
@@ -1699,20 +1961,20 @@ bool ApplicationController::isNodeSelected(const QString& nodeId) const
 
 QStringList ApplicationController::geometryNodesForScope(const QString& scope) const
 {
-    const auto selected = geometryNodesForAction(activeNodeId_);
+    // Everything selected, a sub-assembly standing for the parts in it: not only the part
+    // clicked last (#48).
+    const auto selected = geometryNodesForSelection();
     if (scope != QStringLiteral("definition") || selected.isEmpty()) return selected;
     QStringList result;
-    for (const auto& selectedNode : selected) {
-        const auto definitionId = definitionByNode_.value(selectedNode);
-        if (definitionId.isEmpty()) {
-            result.append(selectedNode);
-            continue;
-        }
-        for (auto it = definitionByNode_.cbegin(); it != definitionByNode_.cend(); ++it) {
-            if (it.value() == definitionId && geometryByNode_.contains(it.key())) result.append(it.key());
-        }
+    QSet<QString> parts;
+    for (const auto& nodeId : selected) {
+        const auto partId = partByNode_.value(nodeId);
+        if (partId.isEmpty()) result.append(nodeId);
+        else parts.insert(partId);
     }
-    result.removeDuplicates();
+    for (auto it = partByNode_.cbegin(); it != partByNode_.cend(); ++it) {
+        if (parts.contains(it.value()) && geometryByNode_.contains(it.key())) result.append(it.key());
+    }
     return result;
 }
 
@@ -1720,6 +1982,8 @@ QStringList ApplicationController::appearanceTargetsForScope(const QString& scop
 {
     const auto nodes = geometryNodesForScope(scope);
     if (scope != QStringLiteral("definition")) return nodes;
+    // One record per definition, which is what saved ones name; a part the file defines
+    // several times over gets one for each.
     QStringList targets;
     for (const auto& nodeId : nodes) {
         if (const auto definitionId = definitionByNode_.value(nodeId); !definitionId.isEmpty()) targets.append(definitionId);
@@ -1754,22 +2018,99 @@ void ApplicationController::applyAppearanceOverride(const cache::AppearanceOverr
     }
 }
 
-bool ApplicationController::saveAppearanceOverride(const cache::AppearanceOverride& record)
+bool ApplicationController::changeAppearance(const QString& scope, const std::function<void(cache::AppearanceOverride&)>& changeRecord,
+                                             const std::function<void(AppearanceState&, const QString& nodeId)>& changeNode)
 {
-    if (!overrideStore_ || !pendingSource_ || record.targetId.isEmpty()) return false;
-    const auto key = record.scope + QLatin1Char('|') + record.targetId;
+    const auto nodes = geometryNodesForScope(scope);
+    const auto targets = appearanceTargetsForScope(scope);
+    if (nodes.isEmpty() || targets.isEmpty() || targets.contains(QString{})) return false;
+    AppearanceStep step;
+    for (const auto& target : targets) {
+        auto record = persistedAppearanceByKey_.value(scope + QLatin1Char('|') + target);
+        record.targetId = target;
+        record.scope = scope;
+        step.before.records.append(record);
+        changeRecord(record);
+        step.after.records.append(record);
+    }
+    for (const auto& nodeId : nodes) {
+        step.before.materials.insert(nodeId, materialByNode_.value(nodeId));
+        step.before.colors.insert(nodeId, appearanceByNode_.value(nodeId));
+    }
+    step.after.materials = step.before.materials;
+    step.after.colors = step.before.colors;
+    for (const auto& nodeId : nodes) changeNode(step.after, nodeId);
+    if (!applyAppearance(step.after)) return false;
+    // Setting what is already set leaves nothing to undo.
+    const auto sameRecords = std::equal(step.before.records.cbegin(), step.before.records.cend(), step.after.records.cbegin(),
+                                        [](const cache::AppearanceOverride& a, const cache::AppearanceOverride& b) {
+                                            return a.materialId == b.materialId && a.color == b.color;
+                                        });
+    if (!sameRecords || step.before.materials != step.after.materials || step.before.colors != step.after.colors) {
+        step.stamp = edit::editClock();
+        appearanceUndo_.append(std::move(step));
+        if (appearanceUndo_.size() > kAppearanceUndoLimit) appearanceUndo_.removeFirst();
+        appearanceRedo_.clear();
+        assemblyEditor_.dropRedo();
+    }
+    emit componentPropertiesChanged();
+    return true;
+}
+
+// Stores and shows a state; false, with nothing changed, when it could not be stored.
+bool ApplicationController::applyAppearance(const AppearanceState& state)
+{
+    if (!overrideStore_ || !pendingSource_) return false;
     try {
-        if (record.materialId.isEmpty() && record.color.isEmpty()) {
-            overrideStore_->removeAppearance(*pendingSource_, record.targetId, record.scope);
-            persistedAppearanceByKey_.remove(key);
-        } else {
-            overrideStore_->putAppearance(*pendingSource_, record);
-            persistedAppearanceByKey_.insert(key, record);
-        }
-        return true;
+        overrideStore_->saveAppearances(*pendingSource_, state.records);
     } catch (const std::exception&) {
         return false;
     }
+    for (const auto& record : state.records) {
+        const auto key = record.scope + QLatin1Char('|') + record.targetId;
+        if (record.materialId.isEmpty() && record.color.isEmpty()) persistedAppearanceByKey_.remove(key);
+        else persistedAppearanceByKey_.insert(key, record);
+    }
+    for (auto it = state.materials.cbegin(); it != state.materials.cend(); ++it) {
+        // A material removed from the library since is no material.
+        if (it.value().isEmpty() || !materialLibrary_.find(it.value())) materialByNode_.remove(it.key());
+        else materialByNode_.insert(it.key(), it.value());
+    }
+    for (auto it = state.colors.cbegin(); it != state.colors.cend(); ++it) {
+        if (it.value().isEmpty()) appearanceByNode_.remove(it.key());
+        else appearanceByNode_.insert(it.key(), it.value());
+    }
+    return true;
+}
+
+bool ApplicationController::undoAppearance()
+{
+    if (appearanceUndo_.isEmpty() || !applyAppearance(appearanceUndo_.constLast().before)) return false;
+    appearanceRedo_.append(appearanceUndo_.takeLast());
+    emit componentPropertiesChanged();
+    return true;
+}
+
+bool ApplicationController::redoAppearance()
+{
+    if (appearanceRedo_.isEmpty() || !applyAppearance(appearanceRedo_.constLast().after)) return false;
+    appearanceUndo_.append(appearanceRedo_.takeLast());
+    emit componentPropertiesChanged();
+    return true;
+}
+
+bool ApplicationController::undoEdit()
+{
+    const auto appearance = appearanceUndo_.isEmpty() ? 0 : appearanceUndo_.constLast().stamp;
+    return assemblyEditor_.undoStamp() > appearance ? assemblyEditor_.undo() : undoAppearance();
+}
+
+bool ApplicationController::redoEdit()
+{
+    // What was undone last was made first.
+    const auto appearance = appearanceRedo_.isEmpty() ? 0 : appearanceRedo_.constLast().stamp;
+    const auto edit = assemblyEditor_.redoStamp();
+    return edit != 0 && (appearance == 0 || edit < appearance) ? assemblyEditor_.redo() : redoAppearance();
 }
 
 void ApplicationController::applyActiveGeometryToMeasurement()
@@ -1825,7 +2166,36 @@ double ApplicationController::activeVolumeMm3() const
 
 QString ApplicationController::activeMaterialId() const
 {
-    return materialByNode_.value(activeNodeId_);
+    // What the selected parts have in common; nothing when they differ.
+    const auto nodes = geometryNodesForSelection();
+    return nodes.isEmpty() || activeMaterialMixed() ? QString{} : materialByNode_.value(nodes.front());
+}
+
+bool ApplicationController::activeMaterialMixed() const
+{
+    const auto nodes = geometryNodesForSelection();
+    return std::any_of(nodes.cbegin(), nodes.cend(), [&](const QString& nodeId) {
+        return materialByNode_.value(nodeId) != materialByNode_.value(nodes.front());
+    });
+}
+
+QStringList ApplicationController::activeAppearanceColors() const
+{
+    auto nodes = geometryNodesForSelection();
+    nodes.sort();
+    QStringList colors;
+    for (const auto& nodeId : std::as_const(nodes)) {
+        const auto color = resolvedAppearanceColor(nodeId, importedColorByNode_.value(nodeId));
+        if (!colors.contains(color, Qt::CaseInsensitive)) colors.append(color);
+        if (colors.size() == 3) break;
+    }
+    return colors;
+}
+
+bool ApplicationController::activeAppearanceOverridden() const
+{
+    const auto nodes = geometryNodesForSelection();
+    return std::any_of(nodes.cbegin(), nodes.cend(), [this](const QString& nodeId) { return appearanceByNode_.contains(nodeId); });
 }
 
 double ApplicationController::estimatedMassKg() const
@@ -1860,25 +2230,9 @@ bool ApplicationController::assignActiveMaterial(const QString& materialId)
 
 bool ApplicationController::assignActiveMaterial(const QString& materialId, const QString& scope)
 {
-    const auto nodes = geometryNodesForScope(scope);
-    if (nodes.isEmpty()) return false;
-    const auto targets = appearanceTargetsForScope(scope);
-    if (targets.isEmpty()) return false;
     if (!materialId.isEmpty() && !materialLibrary_.find(materialId)) return false;
-    for (const auto& target : targets) {
-        auto override = persistedAppearanceByKey_.value(scope + QLatin1Char('|') + target);
-        override.targetId = target;
-        override.scope = scope;
-        override.materialId = materialId;
-        if (!saveAppearanceOverride(override)) return false;
-    }
-    if (materialId.isEmpty()) {
-        for (const auto& nodeId : nodes) materialByNode_.remove(nodeId);
-    } else {
-        for (const auto& nodeId : nodes) materialByNode_.insert(nodeId, materialId);
-    }
-    emit componentPropertiesChanged();
-    return true;
+    return changeAppearance(scope, [&](cache::AppearanceOverride& record) { record.materialId = materialId; },
+                            [&](AppearanceState& state, const QString& nodeId) { state.materials.insert(nodeId, materialId); });
 }
 
 QString ApplicationController::activeAppearanceColor() const
@@ -1906,37 +2260,16 @@ QString ApplicationController::activeResolvedAppearanceColor() const
 bool ApplicationController::setActiveAppearanceColor(const QString& color, const QString& scope)
 {
     const QColor parsed(color);
-    const auto nodes = geometryNodesForScope(scope);
-    const auto targets = appearanceTargetsForScope(scope);
-    if (!parsed.isValid() || nodes.isEmpty() || targets.isEmpty()) return false;
+    if (!parsed.isValid()) return false;
     const auto normalized = parsed.name(QColor::HexRgb).toUpper();
-    for (const auto& target : targets) {
-        auto override = persistedAppearanceByKey_.value(scope + QLatin1Char('|') + target);
-        override.targetId = target;
-        override.scope = scope;
-        override.color = normalized;
-        if (!saveAppearanceOverride(override)) return false;
-    }
-    for (const auto& nodeId : nodes) appearanceByNode_.insert(nodeId, normalized);
-    emit componentPropertiesChanged();
-    return true;
+    return changeAppearance(scope, [&](cache::AppearanceOverride& record) { record.color = normalized; },
+                            [&](AppearanceState& state, const QString& nodeId) { state.colors.insert(nodeId, normalized); });
 }
 
 bool ApplicationController::clearActiveAppearanceColor(const QString& scope)
 {
-    const auto nodes = geometryNodesForScope(scope);
-    const auto targets = appearanceTargetsForScope(scope);
-    if (nodes.isEmpty() || targets.isEmpty()) return false;
-    for (const auto& target : targets) {
-        auto override = persistedAppearanceByKey_.value(scope + QLatin1Char('|') + target);
-        override.targetId = target;
-        override.scope = scope;
-        override.color.clear();
-        if (!saveAppearanceOverride(override)) return false;
-    }
-    for (const auto& nodeId : nodes) appearanceByNode_.remove(nodeId);
-    emit componentPropertiesChanged();
-    return true;
+    return changeAppearance(scope, [](cache::AppearanceOverride& record) { record.color.clear(); },
+                            [](AppearanceState& state, const QString& nodeId) { state.colors.insert(nodeId, QString{}); });
 }
 
 QString ApplicationController::resolvedAppearanceColor(const QString& nodeId, const QString& sourceColor) const
@@ -1956,6 +2289,21 @@ QString ApplicationController::resolvedAppearanceColor(const QString& nodeId, co
     // Empty when nothing colours the part: the caller draws its theme's neutral body colour,
     // the same one in the viewport and in the inspector swatch.
     return sourceColor;
+}
+
+QVector<protocol::NodeColor> ApplicationController::userColors() const
+{
+    // What resolvedAppearanceColor() shows, less the file's own colours, which the exporters
+    // carry over themselves, and the automatic ones, which only help tell parts apart on screen.
+    QVector<protocol::NodeColor> result;
+    for (auto it = geometryByNode_.cbegin(); it != geometryByNode_.cend(); ++it) {
+        auto color = appearanceByNode_.value(it.key());
+        if (color.isEmpty()) {
+            if (const auto material = materialByNode_.value(it.key()); !material.isEmpty()) color = materialLibrary_.colorFor(material);
+        }
+        if (const QColor parsed(color); parsed.isValid()) result.append({it.key(), parsed.name(QColor::HexRgb).toUpper()});
+    }
+    return result;
 }
 
 void ApplicationController::setPartColorMode(const QString& mode)
@@ -2071,7 +2419,7 @@ QString ApplicationController::autoPartColor(const QString& nodeId) const
 {
     const auto style = partPaletteStyle(partColorMode_);
     if (!style) return {};
-    const auto key = definitionByNode_.value(nodeId, nodeId);
+    const auto key = partByNode_.value(nodeId, nodeId);
     if (const auto cached = autoPartColorByKey_.constFind(key); cached != autoPartColorByKey_.cend()) return *cached;
     // A part the snapshot did not list (it should not happen) still gets a stable slot.
     const auto position = partColorPositionByKey_.value(key, static_cast<int>(qHash(key) % 4093U + static_cast<std::size_t>(partColorKeys_.size())));
@@ -2216,6 +2564,23 @@ bool ApplicationController::sectionAlongAxis(const QString& nodeId, const QVecto
 {
     if (nodeId.isEmpty() || direction.isNull() || !std::isfinite(direction.x()) || !std::isfinite(point.x())) return false;
     sectionController_.useAxis(point, direction, tr("Axis on %1").arg(displayNameByNode_.value(nodeId, tr("Component"))));
+    return true;
+}
+
+QVariantMap ApplicationController::partFrame(const QString& nodeId) const
+{
+    if (!parentByNode_.contains(nodeId)) return {};
+    const auto [position, rotation] = nodeTransform(placementByNode_.value(nodeId));
+    return {{QStringLiteral("name"), displayNameByNode_.value(nodeId, tr("Component"))},
+            {QStringLiteral("own"), placementByNode_.contains(nodeId)},
+            {QStringLiteral("position"), QVariant::fromValue(position)},
+            {QStringLiteral("rotation"), QVariant::fromValue(rotation)}};
+}
+
+bool ApplicationController::sectionAlongPlane(const QVector3D& normal, const QVector3D& point, const QString& label)
+{
+    if (normal.isNull() || !std::isfinite(normal.x()) || !std::isfinite(point.x())) return false;
+    sectionController_.usePlane(normal, point, label);
     return true;
 }
 

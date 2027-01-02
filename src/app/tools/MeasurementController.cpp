@@ -28,11 +28,6 @@ QVariantMap detail(const QString& label, const QString& value)
     return {{QStringLiteral("label"), label}, {QStringLiteral("value"), value}};
 }
 
-QString coordinates(const QVector3D& point)
-{
-    return QStringLiteral("(%1, %2, %3) mm").arg(formatValue(point.x()), formatValue(point.y()), formatValue(point.z()));
-}
-
 // The point halfway along a polyline, for a label on an edge.
 QVector3D midpointOf(const QVector<QVector3D>& polyline, const QVector3D& fallback)
 {
@@ -67,6 +62,38 @@ void MeasurementController::setEffectiveUnit(const QString& unit)
     effectiveUnit_ = normalized;
     recompute();
     emit resultChanged();
+}
+
+QString MeasurementController::coordinates(const QVector3D& pointMm) const
+{
+    const auto point = readingFrame_.map(pointMm);
+    return QStringLiteral("(%1, %2, %3) mm").arg(formatValue(point.x()), formatValue(point.y()), formatValue(point.z()));
+}
+
+void MeasurementController::setReadingFrame(const QMatrix4x4& fromFile)
+{
+    if (readingFrame_ == fromFile) return;
+    readingFrame_ = fromFile;
+    recompute();
+    emit resultChanged();
+}
+
+bool MeasurementController::boundsFollowFrame() const
+{
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            const auto size = std::abs(readingFrame_(row, column));
+            if (size > 1e-4F && size < 0.9999F) return false;
+        }
+    }
+    return true;
+}
+
+QVector3D MeasurementController::readBounds() const
+{
+    if (!boundsFollowFrame()) return boundsMm_;
+    const auto turned = readingFrame_.mapVector(boundsMm_);
+    return {std::abs(turned.x()), std::abs(turned.y()), std::abs(turned.z())};
 }
 
 void MeasurementController::setMode(const MeasurementMode mode)
@@ -386,6 +413,18 @@ void MeasurementController::setPinOffset(const QString& id, const double x, cons
     }
 }
 
+void MeasurementController::restorePinned(const QVariantList& pins)
+{
+    if (pins.isEmpty() && pinned_.isEmpty()) return;
+    pinned_ = pins;
+    // Names go on from the last one's.
+    for (const auto& pin : pins) {
+        const auto number = pin.toMap().value(QStringLiteral("id")).toString().section(QLatin1Char('-'), -1).toInt();
+        pinCounter_ = std::max<decltype(pinCounter_)>(pinCounter_, number);
+    }
+    emit pinnedChanged();
+}
+
 void MeasurementController::clearPinned()
 {
     if (pinned_.isEmpty()) return;
@@ -486,6 +525,42 @@ QVariant MeasurementController::surfacePointEntity(const QVector3D& point, const
     entity.kind = MeasureEntity::Kind::SurfacePoint;
     entity.point = point;
     entity.normal = normal;
+    return QVariant::fromValue(entity);
+}
+
+QVariant MeasurementController::referenceEntity(const QString& kind, const QVector3D& point, const QVector3D& direction,
+                                                const double extent, const QString& id)
+{
+    MeasureEntity entity;
+    entity.point = entity.planePoint = entity.centre = point;
+    entity.nodeId = id;
+    // Non-zero, so the same axis of the same system picked again is known for the same.
+    entity.topologyId = 1;
+    const auto along = direction.normalized();
+    const auto reach = static_cast<float>(extent);
+    if (kind == QStringLiteral("origin")) {
+        entity.kind = MeasureEntity::Kind::Vertex;
+        return QVariant::fromValue(entity);
+    }
+    if (along.isNull()) return {};
+    if (kind == QStringLiteral("axis")) {
+        entity.kind = MeasureEntity::Kind::Axis;
+        entity.linear = entity.hasAxis = true;
+        entity.direction = entity.axis = along;
+        entity.axisFrom = point - along * reach;
+        entity.axisTo = point + along * reach;
+        entity.polyline = {entity.axisFrom, entity.axisTo};
+        return QVariant::fromValue(entity);
+    }
+    if (kind != QStringLiteral("plane")) return {};
+    // A flat face as wide as the model, for closest points as for the plane's own distance.
+    entity.kind = MeasureEntity::Kind::Face;
+    entity.planar = true;
+    entity.normal = entity.planeNormal = along;
+    const auto side = QVector3D::crossProduct(along, std::abs(along.x()) < 0.9F ? QVector3D(1, 0, 0) : QVector3D(0, 1, 0)).normalized();
+    const auto up = QVector3D::crossProduct(along, side);
+    const auto corner = [&](const float u, const float v) { return point + (side * u + up * v) * reach; };
+    entity.triangles = {corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, -1), corner(1, 1), corner(-1, 1)};
     return QVariant::fromValue(entity);
 }
 
@@ -593,7 +668,7 @@ void MeasurementController::recompute()
                               {QStringLiteral("text"), text}};
     };
     const auto deltas = [this](const QVector3D& from, const QVector3D& to) {
-        const auto delta = to - from;
+        const auto delta = readingFrame_.mapVector(to - from);
         result_.details.append(detail(QStringLiteral("ΔX"), formatLength(std::abs(delta.x()))));
         result_.details.append(detail(QStringLiteral("ΔY"), formatLength(std::abs(delta.y()))));
         result_.details.append(detail(QStringLiteral("ΔZ"), formatLength(std::abs(delta.z()))));
@@ -823,10 +898,11 @@ void MeasurementController::recompute()
         result_.valid = true;
         result_.quantity = Quantity::Bounds;
         result_.title = selectionPartCount_ > 1 ? tr("Bounds · %1 parts").arg(selectionPartCount_) : tr("Bounds");
-        result_.method = tr("Box along X, Y and Z around the parts as drawn");
-        result_.details.append(detail(QStringLiteral("X"), formatLength(boundsMm_.x())));
-        result_.details.append(detail(QStringLiteral("Y"), formatLength(boundsMm_.y())));
-        result_.details.append(detail(QStringLiteral("Z"), formatLength(boundsMm_.z())));
+        result_.method = boundsFollowFrame() ? tr("Box along X, Y and Z around the parts as drawn")
+                                             : tr("Box along the file's own X, Y and Z, not the turned datum's");
+        result_.details.append(detail(QStringLiteral("X"), formatLength(readBounds().x())));
+        result_.details.append(detail(QStringLiteral("Y"), formatLength(readBounds().y())));
+        result_.details.append(detail(QStringLiteral("Z"), formatLength(readBounds().z())));
         if (hasBox_) {
             result_.annotation = {{QStringLiteral("kind"), QStringLiteral("box")},
                                   {QStringLiteral("minimum"), QVariant::fromValue(boxMinimum_)},
@@ -886,7 +962,7 @@ QString MeasurementController::resultLabel() const
     case MeasurementMode::Bounds: {
         const auto divisor = static_cast<float>(lengthDivisor());
         return QStringLiteral("%1 × %2 × %3 %4")
-            .arg(formatValue(boundsMm_.x() / divisor), formatValue(boundsMm_.y() / divisor), formatValue(boundsMm_.z() / divisor), resultUnit());
+            .arg(formatValue(readBounds().x() / divisor), formatValue(readBounds().y() / divisor), formatValue(readBounds().z() / divisor), resultUnit());
     }
     }
     return {};
@@ -909,8 +985,8 @@ QString MeasurementController::resultText() const
     case Quantity::Bounds: {
         const auto divisor = lengthDivisor();
         const auto decimals = inches ? 4 : 3;
-        return QStringLiteral("%1 × %2 × %3").arg(fixed(boundsMm_.x() / divisor, decimals), fixed(boundsMm_.y() / divisor, decimals),
-                                                   fixed(boundsMm_.z() / divisor, decimals));
+        return QStringLiteral("%1 × %2 × %3").arg(fixed(readBounds().x() / divisor, decimals), fixed(readBounds().y() / divisor, decimals),
+                                                   fixed(readBounds().z() / divisor, decimals));
     }
     case Quantity::None: return {};
     }

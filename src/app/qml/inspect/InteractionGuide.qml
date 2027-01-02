@@ -197,7 +197,9 @@ Dialog {
                     GuideRow { input: ["k:Mod", "+", "k:A"]; action: qsTr("Select every part shown (in Export: every part in the list)") }
                     GuideRow { input: ["k:Mod", "+", "k:8"]; action: qsTr("Look straight at the face under the cursor (again: its other side)") }
                     GuideRow { input: ["k:Mod", "+", "k:Shift", "+", "k:H"]; action: qsTr("Show all") }
+                    GuideRow { input: ["k:Mod", "+", "k:Z", "/", "k:Mod", "+", "k:Shift", "+", "k:Z"]; action: qsTr("Undo / redo a material or colour change") }
                     GuideRow { input: ["k:M", "/", "k:S", "/", "k:E", "/", "k:V"]; action: qsTr("Measure / Section / Exploded view / Saved views") }
+                    GuideRow { input: ["k:D"]; action: qsTr("Datum: the origin and axes of exported files (also View > Datum…)") }
                     GuideRow { input: ["k:Esc"]; action: qsTr("Cancel a drag, restore visibility, or close a tool") }
                 }
 
@@ -213,6 +215,23 @@ Dialog {
                     title: qsTr("Picking points, edges and axes")
                     GuideRow { input: ["t:Hover"]; action: qsTr("See what a click takes: a vertex, a midpoint, a circle's centre, an edge, a face, or a round face's axis") }
                     GuideRow { input: ["k:Alt", "t:+ click"]; action: qsTr("On a round face: the face (or a point on it) instead of its axis, or the other way round") }
+                }
+
+                GuideSection {
+                    title: qsTr("Coordinate system (Section, Datum, Measure, pivot)")
+                    GuideRow { input: ["g:mouseLeft:click a plane"]; action: qsTr("Section, measure or set the datum along it") }
+                    GuideRow { input: ["g:handleArrow:arrow", "/", "g:handleBall:origin"]; action: qsTr("Take that axis, or the origin") }
+                    GuideRow { input: ["g:mouseLeft:select a part"]; action: qsTr("Show that part's own system instead of the model's") }
+                    GuideRow { input: ["g:handleRing:ring"]; action: qsTr("In Datum > Rotate, drag to turn the datum; an arrow or the ball moves it") }
+                }
+
+                GuideSection {
+                    title: qsTr("Assembly tree")
+                    GuideRow { input: ["k:F2", "/", "g:mouseLeft:double-click"]; action: qsTr("Rename a part or sub-assembly") }
+                    GuideRow { input: ["g:mouseLeft:drag"]; action: qsTr("Move the selected rows: onto a sub-assembly to put them in it, between rows to place them there") }
+                    GuideRow { input: ["t:… sideways"]; action: qsTr("Choose the level at the end of a sub-assembly: right is deeper, left is out. Esc cancels") }
+                    GuideRow { input: ["g:mouseRight:click"]; action: qsTr("Move to…, group, dissolve, flatten or make a copy unique") }
+                    GuideRow { input: ["k:Mod", "+", "k:Z", "/", "k:Mod", "+", "k:Shift", "+", "k:Z"]; action: qsTr("Undo / redo a name, a move in the tree, the datum, a colour or a material") }
                 }
 
                 GuideSection {

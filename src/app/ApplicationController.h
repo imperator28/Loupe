@@ -12,10 +12,12 @@
 #include <QVector3D>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 
 #include "app/tools/CaptureController.h"
+#include "app/edit/AssemblyEditor.h"
 #include "app/models/AssemblyTreeModel.h"
 #include "app/models/MaterialLibraryModel.h"
 #include "app/models/RemainingTimeEstimator.h"
@@ -28,6 +30,7 @@
 #include "app/tools/MeasurementController.h"
 #include "app/tools/ExplodeController.h"
 #include "app/tools/SectionController.h"
+#include "app/sheet/SheetController.h"
 #include "app/worker/WorkerClient.h"
 
 namespace loupe::app {
@@ -42,7 +45,8 @@ Q_ENUM_NS(Workspace)
 enum class InspectorMode { Document, Component };
 Q_ENUM_NS(InspectorMode)
 
-enum class DocumentState { Empty, Opening, TreeReady, WorkerFailed, Invalid };
+// SheetReady: a 2D drawing is open, and there is no model.
+enum class DocumentState { Empty, Opening, TreeReady, WorkerFailed, Invalid, SheetReady };
 Q_ENUM_NS(DocumentState)
 
 enum class ViewerPresentation { Full, Isolate, Ghost };
@@ -58,6 +62,11 @@ class ApplicationController : public QObject {
     Q_PROPERTY(DocumentState documentState READ documentState NOTIFY documentStateChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorMessageChanged)
     Q_PROPERTY(QString snapshotJson READ snapshotJson NOTIFY snapshotChanged)
+    // Names, tree and datum as the user has them (#46, #47); the tree above shows them.
+    Q_PROPERTY(QObject* assemblyEditor READ assemblyEditorObject CONSTANT)
+    // The last change to the tree, a name, the datum, a material or a colour, whichever it was.
+    Q_PROPERTY(bool canUndoEdit READ canUndoEdit NOTIFY editHistoryChanged)
+    Q_PROPERTY(bool canRedoEdit READ canRedoEdit NOTIFY editHistoryChanged)
     Q_PROPERTY(QObject* assemblyTree READ assemblyTreeModelObject CONSTANT)
     Q_PROPERTY(QObject* materials READ materialLibraryObject CONSTANT)
     Q_PROPERTY(double activeSurfaceAreaMm2 READ activeSurfaceAreaMm2 NOTIFY componentPropertiesChanged)
@@ -67,6 +76,16 @@ class ApplicationController : public QObject {
     Q_PROPERTY(QString activeMaterialId READ activeMaterialId NOTIFY componentPropertiesChanged)
     Q_PROPERTY(QString activeAppearanceColor READ activeAppearanceColor NOTIFY componentPropertiesChanged)
     Q_PROPERTY(QString activeResolvedAppearanceColor READ activeResolvedAppearanceColor NOTIFY componentPropertiesChanged)
+    // The selected parts' materials, or the colours they are drawn in, are not all the same.
+    Q_PROPERTY(bool activeMaterialMixed READ activeMaterialMixed NOTIFY componentPropertiesChanged)
+    Q_PROPERTY(bool activeAppearanceMixed READ activeAppearanceMixed NOTIFY componentPropertiesChanged)
+    // Those colours, each once: at most the three a swatch has room for; "" is uncoloured.
+    Q_PROPERTY(QStringList activeAppearanceColors READ activeAppearanceColors NOTIFY componentPropertiesChanged)
+    // Some selected part has a colour of the user's, for Clear to take away.
+    // Material and colour changes, one step each however many parts they were made to.
+    Q_PROPERTY(bool canUndoAppearance READ canUndoAppearance NOTIFY componentPropertiesChanged)
+    Q_PROPERTY(bool canRedoAppearance READ canRedoAppearance NOTIFY componentPropertiesChanged)
+    Q_PROPERTY(bool activeAppearanceOverridden READ activeAppearanceOverridden NOTIFY componentPropertiesChanged)
     Q_PROPERTY(bool cacheHit READ cacheHit NOTIFY cacheHitChanged)
     Q_PROPERTY(double modelExtentMm READ modelExtentMm NOTIFY modelExtentChanged)
     Q_PROPERTY(ViewerPresentation viewerPresentation READ viewerPresentation NOTIFY viewerPresentationChanged)
@@ -112,10 +131,16 @@ class ApplicationController : public QObject {
     // Solid (0), Solid + Edges (1) or Edges Only (2), shared by every viewport so a mode
     // chosen in one workspace is the mode in the next.
     Q_PROPERTY(int renderMode READ renderMode WRITE setRenderMode NOTIFY renderModeChanged)
+    // A DXF or DWG: shown flat in place of the 3D view, with what is measured on it.
+    Q_PROPERTY(bool isSheet READ isSheet NOTIFY documentStateChanged)
+    Q_PROPERTY(QObject* sheet READ sheetObject CONSTANT)
     Q_PROPERTY(QObject* measurement READ measurementController CONSTANT)
     Q_PROPERTY(QObject* section READ sectionController CONSTANT)
     Q_PROPERTY(QObject* explode READ explodeControllerObject CONSTANT)
     // The Views tool window's saved display states and camera views for this file.
+    // The camera to come back to while a file left open across a restart is opened again:
+    // the viewport's own camera state, or empty.
+    Q_PROPERTY(QVariantMap restoredCamera READ restoredCamera NOTIFY restoredCameraChanged)
     Q_PROPERTY(QObject* savedViews READ savedViewsObject CONSTANT)
     // How long this file took to open (viewMs, previewMs, fullMs; -1 until reached;
     // cached), and every open's record.
@@ -143,10 +168,17 @@ public:
     [[nodiscard]] const QStringList& selectedNodeIds() const noexcept { return selectedNodeIds_; }
     [[nodiscard]] int selectedNodeCount() const noexcept { return static_cast<int>(selectedNodeIds_.size()); }
     [[nodiscard]] DocumentState documentState() const noexcept { return documentState_; }
+    [[nodiscard]] bool isSheet() const noexcept { return isSheet_; }
+    [[nodiscard]] QObject* sheetObject() noexcept { return &sheet_; }
+    [[nodiscard]] sheet::SheetController& sheet() noexcept { return sheet_; }
     [[nodiscard]] const QString& errorMessage() const noexcept { return errorMessage_; }
     [[nodiscard]] const QString& snapshotJson() const noexcept { return snapshotJson_; }
     [[nodiscard]] models::AssemblyTreeModel* assemblyTreeModel() noexcept { return &assemblyTreeModel_; }
     [[nodiscard]] QObject* assemblyTreeModelObject() noexcept { return &assemblyTreeModel_; }
+    [[nodiscard]] QObject* assemblyEditorObject() noexcept { return &assemblyEditor_; }
+    [[nodiscard]] edit::AssemblyEditor& assemblyEditor() noexcept { return assemblyEditor_; }
+    [[nodiscard]] bool canUndoEdit() const noexcept { return canUndoAppearance() || assemblyEditor_.canUndo(); }
+    [[nodiscard]] bool canRedoEdit() const noexcept { return canRedoAppearance() || assemblyEditor_.canRedo(); }
     [[nodiscard]] QObject* materialLibraryObject() noexcept { return &materialLibrary_; }
     [[nodiscard]] double activeSurfaceAreaMm2() const;
     [[nodiscard]] double activeVolumeMm3() const;
@@ -156,6 +188,12 @@ public:
     [[nodiscard]] QString activeMaterialId() const;
     [[nodiscard]] QString activeAppearanceColor() const;
     [[nodiscard]] QString activeResolvedAppearanceColor() const;
+    [[nodiscard]] bool activeMaterialMixed() const;
+    [[nodiscard]] bool activeAppearanceMixed() const { return activeAppearanceColors().size() > 1; }
+    [[nodiscard]] QStringList activeAppearanceColors() const;
+    [[nodiscard]] bool activeAppearanceOverridden() const;
+    [[nodiscard]] bool canUndoAppearance() const noexcept { return !appearanceUndo_.isEmpty(); }
+    [[nodiscard]] bool canRedoAppearance() const noexcept { return !appearanceRedo_.isEmpty(); }
     [[nodiscard]] bool cacheHit() const noexcept { return cacheHit_; }
     [[nodiscard]] double modelExtentMm() const noexcept { return modelExtentMm_; }
     [[nodiscard]] ViewerPresentation viewerPresentation() const noexcept { return viewerPresentation_; }
@@ -212,6 +250,19 @@ public:
     [[nodiscard]] QObject* openHistoryObject() noexcept { return &models::OpenHistory::shared(); }
     [[nodiscard]] models::SavedViews& savedViews() noexcept { return savedViews_; }
 
+    // Everything about the open file that is not kept with it already, for Loupe to come
+    // back to after it restarts: what is selected, hidden and sectioned, the exploded
+    // layout, pinned measurements, the camera, and what is picked for export. Names, the
+    // tree, the datum, materials and colours are kept as they change. Empty with no file.
+    [[nodiscard]] QVariantMap sessionState();
+    // Names the file a state is of, without opening it yet; openSession() then does.
+    void setSession(const QVariantMap& state);
+    void openSession();
+    [[nodiscard]] bool sessionWaiting() const noexcept { return sessionWaiting_; }
+    [[nodiscard]] QVariantMap restoredCamera() const { return restoredCamera_; }
+    // The viewport's answer to sessionStateRequested.
+    Q_INVOKABLE void setSessionCamera(const QVariantMap& camera) { sessionCamera_ = camera; }
+
     // Saved views (Views tool window). A display state is what is hidden or transparent,
     // with each transparent part's opacity and edges, and isolate; a camera view is the
     // viewport's own camera state, which it passes in and restores itself.
@@ -251,6 +302,8 @@ public:
     Q_INVOKABLE void viewNormalToFace();
     // File > Export Exploded Assembly. The Inspect workspace answers: it knows the view a
     // drawing should be seen from.
+    // Opens the Datum tool window in the Inspect workspace, or closes it.
+    Q_INVOKABLE void requestDatum();
     Q_INVOKABLE void requestExplodedExport();
     Q_INVOKABLE void replayGeometry();
     // Which payload a viewport is being handed. Bumped only when a segment's geometry
@@ -305,6 +358,10 @@ public:
     Q_INVOKABLE bool assignActiveMaterial(const QString& materialId, const QString& scope);
     Q_INVOKABLE bool setActiveAppearanceColor(const QString& color, const QString& scope);
     Q_INVOKABLE bool clearActiveAppearanceColor(const QString& scope);
+    Q_INVOKABLE bool undoAppearance();
+    Q_INVOKABLE bool redoAppearance();
+    Q_INVOKABLE bool undoEdit();
+    Q_INVOKABLE bool redoEdit();
     Q_INVOKABLE QString resolvedAppearanceColor(const QString& nodeId, const QString& sourceColor) const;
     // A new arrangement of the same palette.
     Q_INVOKABLE void shufflePartColors();
@@ -333,6 +390,12 @@ public:
     // Sections about a picked axis of a part: square to it at `point` to begin with; the
     // Section panel turns it to a plane through the axis at any angle.
     Q_INVOKABLE bool sectionAlongAxis(const QString& nodeId, const QVector3D& point, const QVector3D& direction);
+    // The coordinate system a part or sub-assembly was modelled in, where the file places it:
+    // its name, `position`, `rotation`, and `own`: false when it is the file's own. Empty for
+    // a node the tree does not have.
+    Q_INVOKABLE [[nodiscard]] QVariantMap partFrame(const QString& nodeId) const;
+    // Sections along a plane that is no face: one of a coordinate system's.
+    Q_INVOKABLE bool sectionAlongPlane(const QVector3D& normal, const QVector3D& point, const QString& label);
     Q_INVOKABLE bool acceptTopologyPick(const QString& nodeId, const QString& entityKind, quint32 topologyId,
                                         double x, double y, double z, double normalX, double normalY, double normalZ,
                                         double measureMm, double radiusMm);
@@ -345,14 +408,22 @@ signals:
     void documentStateChanged();
     void errorMessageChanged();
     void snapshotChanged();
+    // The same file with another tree or other names; selection, visibility and views stay.
+    void treeEdited();
+    void editHistoryChanged();
     void componentPropertiesChanged();
     void cacheHitChanged();
     void modelExtentChanged();
     void fitRequested();
+    void sessionStateRequested();
+    void restoredCameraChanged();
+    // The file is as it was left: its camera last, now that nothing moves it any more.
+    void sessionRestored(const QVariantMap& camera);
     void documentNameChanged();
     void assemblyExportChanged();
     void assemblyExportProgressChanged();
     void viewNormalToFaceRequested();
+    void datumRequested();
     void explodedExportRequested();
     void viewerPresentationChanged();
     void visibilityChanged();
@@ -381,15 +452,35 @@ private:
     void useWorkerProcess(std::unique_ptr<QProcess> process);
     void setErrorMessage(const QString& errorMessage);
     void applySnapshotToTree(const QByteArray& snapshot);
+    // The tree, names and quantities in a snapshot, and nothing of what the user has set.
+    void applyTree(const QJsonObject& document, bool rearranged);
+    // A file's snapshot has come: shown with the edits kept for it.
+    void openSnapshot(const QByteArray& snapshot);
+    void showEditedTree();
     void applyActiveGeometryToMeasurement();
     void setSelection(const QStringList& nodeIds, const QString& activeNodeId);
+    [[nodiscard]] QVariantMap displayState() const;
+    void applyDisplay(const QVariantMap& state);
+    void applySession();
+    void forgetSession();
+    void openSheet();
     [[nodiscard]] QStringList geometryNodesForAction(const QString& nodeId) const;
     [[nodiscard]] QStringList geometryNodesForSelection() const;
     [[nodiscard]] QStringList geometryNodesForScope(const QString& scope) const;
     [[nodiscard]] QStringList appearanceTargetsForScope(const QString& scope) const;
     void loadAppearanceOverrides();
     void applyAppearanceOverride(const cache::AppearanceOverride& record);
-    [[nodiscard]] bool saveAppearanceOverride(const cache::AppearanceOverride& record);
+    // One material or colour change: what was stored and shown before it, and after.
+    struct AppearanceState final {
+        QVector<cache::AppearanceOverride> records;
+        QHash<QString, QString> materials;   // by node; empty where it had none
+        QHash<QString, QString> colors;
+    };
+    struct AppearanceStep final { AppearanceState before; AppearanceState after; quint64 stamp{}; };
+    // Sets one property of the selection's appearance, stored and shown, as one undoable step.
+    [[nodiscard]] bool changeAppearance(const QString& scope, const std::function<void(cache::AppearanceOverride&)>& changeRecord,
+                                        const std::function<void(AppearanceState&, const QString& nodeId)>& changeNode);
+    [[nodiscard]] bool applyAppearance(const AppearanceState& state);
     void resetImportProgress();
     void setImportProgress(const QString& stage, double fraction);
     void appendCachedMesh(const QString& nodeId, const QString& segmentKey, const QString& sourceColor, const QByteArray& payload);
@@ -413,6 +504,8 @@ private:
     // The same for a copy of a shared mesh, as drawn under its placement.
     void notePartBounds(const QString& nodeId, const QByteArray& sharedPayload, const QVector<float>& placement);
     void rebuildPartColorOrder();
+    // The colours the user chose, by appearance or material, for each part that has one.
+    [[nodiscard]] QVector<protocol::NodeColor> userColors() const;
     [[nodiscard]] QString autoPartColor(const QString& nodeId) const;
     void partColorsUpdated();
     void saveGeometryCache();
@@ -505,6 +598,9 @@ private:
     QHash<QString, ComponentGeometry> geometryByNode_;
     QHash<QString, QString> parentByNode_;
     QHash<QString, QString> definitionByNode_;
+    // The part each node is a copy of: its definition, or the first of several where the file
+    // defines one part more than once.
+    QHash<QString, QString> partByNode_;
     QHash<QString, QString> materialByNode_;
     QHash<QString, QString> appearanceByNode_;
     // A part's file colour for its swatch: the colour of most of its surface. A part arrives
@@ -530,11 +626,20 @@ private:
     QHash<QString, int> partColorPositionByKey_;
     mutable QHash<QString, QString> autoPartColorByKey_;
     QHash<QString, QString> displayNameByNode_;
+    // Row-major 3x4, of the nodes whose coordinate system is not the file's.
+    QHash<QString, QVector<float>> placementByNode_;
     QHash<QString, cache::AppearanceOverride> persistedAppearanceByKey_;
+    QVector<AppearanceStep> appearanceUndo_;
+    QVector<AppearanceStep> appearanceRedo_;
     tools::MeasurementController measurementController_{this};
     tools::SectionController sectionController_{this};
     tools::ExplodeController explodeController_{this};
+    edit::AssemblyEditor assemblyEditor_{this};
     models::SavedViews savedViews_{this};
+    QVariantMap session_; // still to be applied
+    bool sessionWaiting_{false};
+    QVariantMap sessionCamera_;
+    QVariantMap restoredCamera_;
     // Opening time, from the moment the file is opened: first geometry on screen, every
     // part shown, every part fully detailed (ms; -1 until reached).
     void markOpenMilestone(qint64& milestone);
@@ -548,6 +653,8 @@ private:
     tools::CaptureController captureController_{this};
     exporting::ExportWorkspaceController exportWorkspaceController_{this};
     drawing::DrawingWorkspaceController drawingWorkspaceController_{this};
+    sheet::SheetController sheet_;
+    bool isSheet_{false};
 };
 
 } // namespace loupe::app

@@ -3,6 +3,7 @@
 #include "core/import/StepImporter.h"
 
 #include <TopoDS_Shape.hxx>
+#include <gp_Trsf.hxx>
 
 #include <string_view>
 
@@ -24,13 +25,18 @@ namespace loupe::exporting::detail {
                                                       std::string_view nodeId);
 
 // The node's own shape in its local coordinates, with a component reference followed and a
-// sub-solid selected when the node names one body of a compound.
+// sub-solid selected when the node names one body of a compound. An assembly is made of what
+// the snapshot has in it, which is not what the file has once its tree was edited.
 [[nodiscard]] TopoDS_Shape localShape(const import::ImportResult& imported,
                                       const domain::AssemblyNode& node);
 
 // The node's placement, for assembly coordinates.
 [[nodiscard]] TopoDS_Shape placedInAssembly(const TopoDS_Shape& shape,
                                             const domain::AssemblyNode& node);
+
+// The node's placement as a transform, and back.
+[[nodiscard]] gp_Trsf transformOf(const domain::AssemblyNode& node);
+[[nodiscard]] domain::Transform placementOf(const gp_Trsf& transform);
 
 // The factor that undoes OCCT's normalisation into the XCAF native unit. Multiply a
 // reviewed source-to-output factor by this before scaling the shape.

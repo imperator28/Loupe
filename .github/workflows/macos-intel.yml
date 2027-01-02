@@ -40,6 +40,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Install .NET (builds the DWG reader)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
       - name: Install Rosetta 2
         # Required to execute the x64 host tools vcpkg builds during the Qt
         # build, and to run the x64 test binaries, on this arm64 runner.
@@ -81,6 +86,7 @@ jobs:
             -DVCPKG_TARGET_TRIPLET="$VCPKG_TRIPLET" \
             -DVCPKG_HOST_TRIPLET="$VCPKG_TRIPLET" \
             -DVCPKG_OVERLAY_TRIPLETS="${{ github.workspace }}/triplets" \
+            -DLOUPE_DWG=ON \
             -DVCPKG_INSTALL_OPTIONS="--clean-buildtrees-after-build;--clean-packages-after-build" \
             -DLOUPE_RELEASE_LABEL="${{ steps.tag.outputs.value }}"
 
@@ -112,6 +118,7 @@ jobs:
           test -f "$STAGE/Loupe.app/Contents/MacOS/loupe-worker"
           file "$STAGE/Loupe.app/Contents/MacOS/Loupe" | grep -q x86_64
           file "$STAGE/Loupe.app/Contents/MacOS/loupe-worker" | grep -q x86_64
+          file "$STAGE/Loupe.app/Contents/MacOS/loupe-dwg" | grep -q x86_64
           ditto -c -k --keepParent "$STAGE" "loupe-${{ steps.tag.outputs.value }}-macos-x64.zip"
 
       - name: Upload workflow artifact

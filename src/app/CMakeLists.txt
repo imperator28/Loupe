@@ -11,6 +11,8 @@ qt_add_executable(loupe-app
     platform/GraphicsWarmup.h
     platform/StartupTrace.cpp
     platform/StartupTrace.h
+    platform/SessionStore.cpp
+    platform/SessionStore.h
     platform/WindowManager.cpp
     platform/WindowManager.h
     platform/TempHygiene.cpp
@@ -22,6 +24,10 @@ qt_add_executable(loupe-app
     export/ExportWorkspaceController.h
     drawing/DrawingWorkspaceController.cpp
     drawing/DrawingWorkspaceController.h
+    edit/AssemblyEdits.cpp
+    edit/AssemblyEdits.h
+    edit/AssemblyEditor.cpp
+    edit/AssemblyEditor.h
     models/AssemblyTreeModel.cpp
     models/PickerComponents.cpp
     models/PickerComponents.h
@@ -81,6 +87,29 @@ qt_add_executable(loupe-app
     render/HandleRingGeometry.h
     render/ExplodeLineGeometry.cpp
     render/ExplodeLineGeometry.h
+    sheet/DwgConverter.cpp
+    sheet/DwgConverter.h
+    sheet/SheetController.cpp
+    sheet/SheetController.h
+    sheet/SheetEdit.cpp
+    sheet/SheetEdit.h
+    sheet/SheetExport.cpp
+    sheet/SheetExport.h
+    sheet/SheetMeasure.cpp
+    sheet/SheetMeasure.h
+    sheet/SheetText.cpp
+    sheet/SheetText.h
+    sheet/SheetView.cpp
+    sheet/SheetView.h
+)
+
+# How an opened drawing's lines are drawn.
+qt_add_shaders(loupe-app "loupe-sheet-shaders"
+    PREFIX "/loupe/sheet"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/sheet"
+    FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/sheet/shaders/sheet-line.vert"
+        "${CMAKE_CURRENT_SOURCE_DIR}/sheet/shaders/sheet-line.frag"
 )
 
 set(loupe_branding_dir "${PROJECT_SOURCE_DIR}/assets/branding")
@@ -168,6 +197,17 @@ else()
     endif()
 endif()
 
+# The DWG reader, when this build has one, goes beside the app like the worker.
+if(TARGET loupe-dwg)
+    get_target_property(loupe_dwg_program loupe-dwg LOUPE_PROGRAM)
+    add_dependencies(loupe-app loupe-dwg)
+    add_custom_command(TARGET loupe-app POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${loupe_dwg_program}" "$<TARGET_FILE_DIR:loupe-app>/"
+        COMMENT "Placing loupe-dwg beside Loupe"
+        VERBATIM
+    )
+endif()
+
 qt_add_qml_module(loupe-app
     URI Loupe.App
     VERSION 1.0
@@ -196,9 +236,11 @@ qt_add_qml_module(loupe-app
         qml/inspect/SectionClipMaterial.qml
         qml/inspect/SectionOffsetSlider.qml
         qml/inspect/MeasurementFaceHighlight.qml
+        qml/inspect/ViewportEdge.qml
         qml/inspect/ViewportVisualTheme.qml
         qml/inspect/AboutLoupeDialog.qml
         qml/inspect/InteractionGuide.qml
+        qml/inspect/SymbolButton.qml
         qml/inspect/ThemedButton.qml
         qml/inspect/ThemedMenu.qml
         qml/inspect/ThemedMenuItem.qml
@@ -237,13 +279,24 @@ qt_add_qml_module(loupe-app
         qml/inspect/MeasurementAnnotation.qml
         qml/inspect/NearClip.js
         qml/inspect/SectionPanel.qml
+        qml/inspect/CoordinateSystemOverlay.qml
+        qml/inspect/CoordinateSystemPicker.qml
+        qml/inspect/DatumPanel.qml
+        qml/inspect/DatumTriad.qml
         qml/inspect/ExplodePanel.qml
+        qml/inspect/MoveToDialog.qml
         qml/inspect/FloatingToolWindow.qml
         qml/inspect/ExplodeHandle.qml
         qml/inspect/ExplodeHandleMath.qml
         qml/inspect/CapturePanel.qml
         qml/inspect/CadEdgeMaterial.qml
         qml/inspect/ThemedColorDialog.qml
+        qml/sheet/BarTool.qml
+        qml/sheet/SheetHandles.qml
+        qml/sheet/SheetLayerList.qml
+        qml/sheet/SheetStyleBar.qml
+        qml/sheet/SheetTag.qml
+        qml/sheet/SheetWorkspace.qml
     RESOURCES
         qml/inspect/viewcube/top.svg
         qml/inspect/viewcube/bottom.svg
@@ -256,7 +309,7 @@ qt_add_qml_module(loupe-app
         qml/inspect/shaders/cad-edge.frag
 )
 
-target_link_libraries(loupe-app PRIVATE loupe::core loupe::materials loupe::protocol PNG::PNG Qt6::Concurrent Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Quick3D Qt6::Network Qt6::Sql Qt6::Svg)
+target_link_libraries(loupe-app PRIVATE loupe::core loupe::materials loupe::protocol loupe::sheet PNG::PNG Qt6::Concurrent Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Quick3D Qt6::Network Qt6::Sql Qt6::Svg)
 target_include_directories(loupe-app PRIVATE "${PROJECT_SOURCE_DIR}/src")
 if(LOUPE_ENABLE_QML_PROFILING)
     target_compile_definitions(loupe-app PRIVATE QT_QML_DEBUG)

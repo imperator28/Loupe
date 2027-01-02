@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(Loupe VERSION 0.1.6 LANGUAGES CXX)
+project(Loupe VERSION 0.1.7 LANGUAGES CXX)
 
 if(WIN32)
     enable_language(RC)
@@ -20,13 +20,14 @@ find_package(OpenCASCADE CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(xxHash CONFIG REQUIRED)
 find_package(PNG REQUIRED)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Concurrent Gui Qml Quick QuickControls2 Quick3D Network Svg Test QuickTest Sql)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Concurrent Gui Qml Quick QuickControls2 Quick3D Network ShaderTools Svg Test QuickTest Sql)
 qt_standard_project_setup(REQUIRES 6.8)
 
 add_subdirectory(src/core)
 add_subdirectory(src/spike)
 add_subdirectory(src/protocol)
 add_subdirectory(src/worker)
+add_subdirectory(src/dwg)
 add_subdirectory(src/app)
 
 if(LOUPE_BUILD_TESTS)

@@ -22,6 +22,13 @@ else()
     set(_loupe_qpa_platform "minimal")
 endif()
 
+add_executable(loupe-sheet-tests core/test_sheet.cpp core/test_sheet_notes.cpp)
+target_compile_definitions(loupe-sheet-tests PRIVATE LOUPE_FIXTURES_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures")
+target_link_libraries(loupe-sheet-tests PRIVATE loupe::sheet Catch2::Catch2WithMain)
+loupe_enable_warnings(loupe-sheet-tests)
+include(Catch)
+catch_discover_tests(loupe-sheet-tests TEST_PREFIX "sheet: ")
+
 add_executable(loupe-core-tests
     core/test_bootstrap.cpp
     core/test_stable_id.cpp
@@ -36,6 +43,8 @@ add_executable(loupe-core-tests
     core/test_output_naming.cpp
     core/test_selected_export.cpp
     core/test_assembly_export.cpp
+    core/test_assembly_structure.cpp
+    core/test_export_colors.cpp
     core/test_output_validation.cpp
     core/test_geometry_analysis.cpp
     core/test_material_properties.cpp
@@ -48,7 +57,6 @@ target_compile_definitions(loupe-core-tests PRIVATE LOUPE_SPIKE_PATH="$<TARGET_F
 add_dependencies(loupe-core-tests loupe-spike)
 loupe_enable_warnings(loupe-core-tests)
 
-include(Catch)
 catch_discover_tests(loupe-core-tests)
 
 add_executable(loupe-protocol-tests
@@ -105,7 +113,21 @@ target_link_libraries(loupe-stage-grid PRIVATE TKDESTEP TKXCAF TKBRep)
 add_executable(loupe-application-controller-tests
     app/test_application_controller.cpp
     fixtures/FixtureFactory.cpp
+    "${PROJECT_SOURCE_DIR}/src/app/platform/SessionStore.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/ApplicationController.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/DwgConverter.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetController.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetController.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetEdit.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetEdit.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetExport.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetExport.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetMeasure.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetMeasure.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetText.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.h"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEdits.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/platform/StartupTrace.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/worker/WorkerLaunch.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/render/PartPalette.cpp"
@@ -152,9 +174,15 @@ add_executable(loupe-application-controller-tests
     "${PROJECT_SOURCE_DIR}/src/app/tools/ExplodeController.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/tools/ExplodeController.h"
 )
-target_link_libraries(loupe-application-controller-tests PRIVATE loupe::core loupe::materials loupe::protocol PNG::PNG Qt6::Concurrent Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql Qt6::Test)
+target_link_libraries(loupe-application-controller-tests PRIVATE loupe::core loupe::materials loupe::protocol loupe::sheet PNG::PNG Qt6::Concurrent Qt6::Core Qt6::Gui Qt6::Network Qt6::Sql Qt6::Test)
 target_include_directories(loupe-application-controller-tests PRIVATE "${PROJECT_SOURCE_DIR}/src" "${PROJECT_SOURCE_DIR}/tests")
-target_compile_definitions(loupe-application-controller-tests PRIVATE LOUPE_WORKER_PATH="$<TARGET_FILE:loupe-worker>")
+target_compile_definitions(loupe-application-controller-tests PRIVATE LOUPE_WORKER_PATH="$<TARGET_FILE:loupe-worker>"
+    LOUPE_FIXTURES_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures")
+if(TARGET loupe-dwg)
+    get_target_property(loupe_dwg_program loupe-dwg LOUPE_PROGRAM)
+    add_dependencies(loupe-application-controller-tests loupe-dwg)
+    target_compile_definitions(loupe-application-controller-tests PRIVATE LOUPE_DWG_PATH="${loupe_dwg_program}")
+endif()
 add_dependencies(loupe-application-controller-tests loupe-worker)
 loupe_enable_warnings(loupe-application-controller-tests)
 
@@ -224,11 +252,25 @@ add_executable(loupe-qml-smoke-tests
     qml/qml_smoke.cpp
     "${PROJECT_SOURCE_DIR}/src/app/platform/FileAssociation.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/platform/FileAssociation.h"
+    "${PROJECT_SOURCE_DIR}/src/app/platform/SessionStore.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/platform/WindowManager.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/platform/UpdateController.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/platform/UpdateController.h"
     "${PROJECT_SOURCE_DIR}/src/app/platform/WindowManager.h"
     "${PROJECT_SOURCE_DIR}/src/app/ApplicationController.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/DwgConverter.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetController.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetController.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetEdit.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetEdit.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetExport.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetExport.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetMeasure.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetMeasure.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetText.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.h"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEdits.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/platform/StartupTrace.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/worker/WorkerLaunch.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/render/PartPalette.cpp"
@@ -287,6 +329,15 @@ add_executable(loupe-qml-smoke-tests
     "${PROJECT_SOURCE_DIR}/src/app/render/SectionMeshBuilder.cpp"
     "${PROJECT_SOURCE_DIR}/src/app/render/SectionMeshBuilder.h"
     "${PROJECT_SOURCE_DIR}/src/app/platform/WindowChrome.h"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetView.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/sheet/SheetView.h"
+)
+qt_add_shaders(loupe-qml-smoke-tests "loupe-sheet-shaders-tests"
+    PREFIX "/loupe/sheet"
+    BASE "${PROJECT_SOURCE_DIR}/src/app/sheet"
+    FILES
+        "${PROJECT_SOURCE_DIR}/src/app/sheet/shaders/sheet-line.vert"
+        "${PROJECT_SOURCE_DIR}/src/app/sheet/shaders/sheet-line.frag"
 )
 if(APPLE)
     target_sources(loupe-qml-smoke-tests PRIVATE "${PROJECT_SOURCE_DIR}/src/app/platform/WindowChrome.mm")
@@ -306,7 +357,7 @@ if (MSVC)
     target_compile_options(loupe-qml-smoke-tests PRIVATE /Zi)
     target_link_options(loupe-qml-smoke-tests PRIVATE /DEBUG)
 endif()
-target_link_libraries(loupe-qml-smoke-tests PRIVATE loupe::core loupe::materials loupe::protocol PNG::PNG Qt6::Concurrent Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Quick3D Qt6::Network Qt6::Sql Qt6::Test)
+target_link_libraries(loupe-qml-smoke-tests PRIVATE loupe::core loupe::materials loupe::protocol loupe::sheet PNG::PNG Qt6::Concurrent Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Quick3D Qt6::Network Qt6::Sql Qt6::Test)
 if(NOT QT6_IS_SHARED_LIBS_BUILD)
     target_link_libraries(loupe-qml-smoke-tests PRIVATE
         Qt6::qtquick2plugin
@@ -329,6 +380,7 @@ target_compile_definitions(loupe-qml-smoke-tests PRIVATE
     LOUPE_QML_DIR="${PROJECT_SOURCE_DIR}/src/app/qml"
     LOUPE_EXPORT_QML_DIR="${PROJECT_SOURCE_DIR}/src/app/qml/export"
     LOUPE_INSPECT_QML_DIR="${PROJECT_SOURCE_DIR}/src/app/qml/inspect"
+    LOUPE_FIXTURES_DIR="${PROJECT_SOURCE_DIR}/tests/fixtures"
 )
 loupe_enable_warnings(loupe-qml-smoke-tests)
 
@@ -394,6 +446,18 @@ target_include_directories(loupe-saved-views-tests PRIVATE "${PROJECT_SOURCE_DIR
 loupe_enable_warnings(loupe-saved-views-tests)
 
 add_test(NAME saved-views COMMAND loupe-saved-views-tests)
+
+add_executable(loupe-assembly-edits-tests
+    app/test_assembly_edits.cpp
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.cpp"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEditor.h"
+    "${PROJECT_SOURCE_DIR}/src/app/edit/AssemblyEdits.cpp"
+)
+target_link_libraries(loupe-assembly-edits-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Test)
+target_include_directories(loupe-assembly-edits-tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+loupe_enable_warnings(loupe-assembly-edits-tests)
+
+add_test(NAME assembly-edits COMMAND loupe-assembly-edits-tests)
 
 add_executable(loupe-assembly-tree-tests
     app/test_assembly_tree_model.cpp

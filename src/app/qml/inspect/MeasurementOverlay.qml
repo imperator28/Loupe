@@ -305,7 +305,7 @@ Item {
     readonly property bool hoverEligible: hoverInfo !== null && hoverInfo.eligible === true
     readonly property point snapScreen: hoverInfo && hoverInfo.point !== undefined ? project(hoverInfo.point) : Qt.point(-10000, -10000)
     readonly property bool hoverIsPoint: hoverKind === "vertex" || hoverKind === "centre" || hoverKind === "edgePoint"
-                                         || hoverKind === "midpoint" || hoverKind === "surfacePoint"
+                                         || hoverKind === "midpoint" || hoverKind === "surfacePoint" || hoverKind === "intersection"
 
     Item {
         id: snapMarker
@@ -348,6 +348,23 @@ Item {
                 fillColor: "transparent"
                 joinStyle: ShapePath.RoundJoin
                 PathSvg { path: "M 0 -7 L 6.5 5 L -6.5 5 Z" }
+            }
+        }
+        // Where two lines of a drawing cross: a cross, as CAD tools mark one.
+        Shape {
+            visible: root.hoverKind === "intersection"
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: root.haloColor
+                strokeWidth: 4
+                capStyle: ShapePath.RoundCap
+                PathSvg { path: "M -6 -6 L 6 6 M -6 6 L 6 -6" }
+            }
+            ShapePath {
+                strokeColor: root.hoverColor
+                strokeWidth: 2
+                capStyle: ShapePath.RoundCap
+                PathSvg { path: "M -6 -6 L 6 6 M -6 6 L 6 -6" }
             }
         }
         // A point on an edge: a diamond.

@@ -117,7 +117,8 @@ Item {
             Loader {
                 id: viewportLoader
                 anchors.fill: parent
-                anchors.margins: root.theme && root.theme.radius3 !== undefined ? root.theme.radius3 : 8
+                // To the panel's very edge; ViewportEdge rounds it off.
+                clip: true
                 active: root.previewsActivated && root.controller
                 asynchronous: true
                 source: "../inspect/StepViewport.qml"
@@ -142,10 +143,19 @@ Item {
                 }
             }
 
+            Inspect.ViewportEdge { theme: root.theme; visible: modelPreviewPanel.viewportReady }
+
             Label {
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.margins: root.theme ? root.theme.spacing3 : 12
+                // Beside the display-style menu, level with it, on two lines if it needs them.
+                width: (viewportLoader.item ? viewportLoader.item.renderModeControlX : parent.width) - x - (root.theme ? root.theme.spacing2 : 8)
+                height: Math.max(implicitHeight, viewportLoader.item ? viewportLoader.item.renderModeControlHeight : 0)
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
                 text: root.draft && root.draft.candidateNodeId.length > 0
                       ? qsTr("Click a flat face, or a cube face")
                       : qsTr("Choose a part to draw")
@@ -244,6 +254,9 @@ Item {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     text: qsTr("Review queue")
+                    // Room for the count, which the words otherwise run under.
+                    leftPadding: countBadge.visible ? 6 : 10
+                    rightPadding: countBadge.visible ? countBadge.width + root.theme.spacing2 + 4 : 10
                     // The count is a badge, so it is not in the label the reader hears.
                     Accessible.name: root.draft && root.draft.queueCount > 0
                                      ? qsTr("Review queue, %1 drawing(s)").arg(root.draft.queueCount)

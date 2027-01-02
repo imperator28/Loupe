@@ -10,6 +10,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <utility>
 #include <array>
 #include <cmath>
 
@@ -125,8 +126,35 @@ void DrawingWorkspaceController::replaceSnapshot(const QString& snapshotJson)
     emit queueChanged();
 }
 
+void DrawingWorkspaceController::updateSnapshot(const QString& snapshotJson)
+{
+    if (locked()) {
+        pendingSnapshot_ = snapshotJson;
+        return;
+    }
+    if (!picker_.replaceSnapshot(snapshotJson)) {
+        reset();
+        return;
+    }
+    queue_.removeIf([this](const QueuedDrawing& drawing) { return !picker_.contains(drawing.nodeId); });
+    if (indexOfDrawing(selectedDrawingId_) < 0) selectedDrawingId_.clear();
+    if (!picker_.contains(candidate_.nodeId)) candidate_.nodeId.clear();
+    refreshPlan();
+    refreshCandidate();
+    emit componentsChanged();
+    emit queueChanged();
+}
+
+void DrawingWorkspaceController::applyPendingSnapshot()
+{
+    if (pendingSnapshot_.isEmpty()) return;
+    const auto snapshot = std::exchange(pendingSnapshot_, {});
+    updateSnapshot(snapshot);
+}
+
 void DrawingWorkspaceController::reset()
 {
+    pendingSnapshot_.clear();
     picker_.clear();
     queue_.clear();
     selectedDrawingId_.clear();
@@ -141,6 +169,53 @@ void DrawingWorkspaceController::reset()
     emit componentsChanged();
     emit queueChanged();
     emit exportStateChanged();
+}
+
+QVariantMap DrawingWorkspaceController::state() const
+{
+    QVariantList drawings;
+    for (const auto& drawing : queue_) {
+        const auto& view = drawing.view;
+        drawings.append(QVariantMap{{QStringLiteral("node"), drawing.nodeId}, {QStringLiteral("kind"), view.viewKind},
+                                    {QStringLiteral("label"), view.viewLabel},
+                                    {QStringLiteral("view"), QVariantList{view.x, view.y, view.z, view.upX, view.upY, view.upZ}},
+                                    {QStringLiteral("content"), drawing.contentMode},
+                                    {QStringLiteral("numerator"), drawing.scaleNumerator},
+                                    {QStringLiteral("denominator"), drawing.scaleDenominator},
+                                    {QStringLiteral("filename"), drawing.filenameOverride}});
+    }
+    return {{QStringLiteral("drawings"), drawings},
+            {QStringLiteral("destination"), destinationIsDefault_ ? QString{} : destination_},
+            {QStringLiteral("format"), format_}, {QStringLiteral("fiducial"), includeScaleFiducial_}};
+}
+
+void DrawingWorkspaceController::restoreState(const QVariantMap& state)
+{
+    if (state.isEmpty() || locked()) return;
+    if (const auto folder = state.value(QStringLiteral("destination")).toString(); !folder.isEmpty()) setDestination(folder);
+    setFormat(state.value(QStringLiteral("format")).toString());
+    setIncludeScaleFiducial(state.value(QStringLiteral("fiducial")).toBool());
+    queue_.clear();
+    selectedDrawingId_.clear();
+    for (const auto& value : state.value(QStringLiteral("drawings")).toList()) {
+        const auto saved = value.toMap();
+        const auto view = saved.value(QStringLiteral("view")).toList();
+        QueuedDrawing drawing;
+        drawing.nodeId = saved.value(QStringLiteral("node")).toString();
+        if (view.size() != 6 || !picker_.contains(drawing.nodeId)) continue;
+        drawing.drawingId = QStringLiteral("d%1").arg(nextDrawingSerial_++);
+        drawing.view = {saved.value(QStringLiteral("kind")).toString(), saved.value(QStringLiteral("label")).toString(),
+                        view.at(0).toDouble(), view.at(1).toDouble(), view.at(2).toDouble(),
+                        view.at(3).toDouble(), view.at(4).toDouble(), view.at(5).toDouble()};
+        drawing.contentMode = saved.value(QStringLiteral("content")).toString();
+        drawing.scaleNumerator = std::max(1, saved.value(QStringLiteral("numerator")).toInt());
+        drawing.scaleDenominator = std::max(1, saved.value(QStringLiteral("denominator")).toInt());
+        drawing.filenameOverride = saved.value(QStringLiteral("filename")).toString();
+        queue_.append(std::move(drawing));
+    }
+    refreshPlan();
+    emit queueChanged();
+    emit componentsChanged();
 }
 
 void DrawingWorkspaceController::setDocumentReady(const bool ready)
@@ -665,6 +740,7 @@ void DrawingWorkspaceController::handleDrawingCompleted(const int succeededCount
         : tr("%1 written, %2 failed").arg(succeededCount).arg(failedCount);
     emit planChanged();
     emit exportStateChanged();
+    applyPendingSnapshot();
 }
 
 void DrawingWorkspaceController::handleDrawingFailed(const QString& message)
@@ -677,6 +753,7 @@ void DrawingWorkspaceController::handleDrawingFailed(const QString& message)
     exportSummary_ = message;
     emit planChanged();
     emit exportStateChanged();
+    applyPendingSnapshot();
 }
 
 void DrawingWorkspaceController::handleDrawingCanceled()

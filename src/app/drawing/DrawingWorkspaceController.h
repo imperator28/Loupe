@@ -94,7 +94,13 @@ public:
     [[nodiscard]] bool exportSucceeded() const noexcept { return exportSucceeded_; }
 
     void replaceSnapshot(const QString& snapshotJson);
+    // The same file under other names or in another tree (#46, #47): the queue stays, less
+    // drawings of a sub-assembly that is gone. Waits for a running export to finish.
+    void updateSnapshot(const QString& snapshotJson);
     void reset();
+    // What is picked and how it is written, and back to it: across a restart.
+    [[nodiscard]] QVariantMap state() const;
+    void restoreState(const QVariantMap& state);
     void setDocumentReady(bool ready);
     void setExportRequestId(std::uint64_t requestId);
     void handleDrawingProgress(int rowIndex, int rowCount, const QString& stage, double fraction);
@@ -148,6 +154,8 @@ signals:
     void previewCanceled(int revision);
 
 private:
+    void applyPendingSnapshot();
+    QString pendingSnapshot_;
     struct View final {
         QString viewKind{QStringLiteral("None")};
         QString viewLabel;

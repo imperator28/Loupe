@@ -11,6 +11,7 @@
 #include <QFileInfo>
 
 #include <algorithm>
+#include <utility>
 
 namespace loupe::app::exporting {
 namespace {
@@ -72,8 +73,40 @@ void ExportWorkspaceController::replaceSnapshot(const QString& snapshotJson)
     emit previewChanged();
 }
 
+void ExportWorkspaceController::updateSnapshot(const QString& snapshotJson)
+{
+    if (exporting_) {
+        pendingSnapshot_ = snapshotJson;
+        return;
+    }
+    if (!picker_.replaceSnapshot(snapshotJson)) {
+        reset();
+        return;
+    }
+    checkedNodeIds_.removeIf([this](const QString& nodeId) {
+        const auto* component = picker_.find(nodeId);
+        return !component || !component->exportable;
+    });
+    filenameOverrides_.removeIf([this](const auto& entry) { return !checkedNodeIds_.contains(entry.key()); });
+    if (!picker_.contains(focusedNodeId_)) focusedNodeId_.clear();
+    if (!picker_.contains(hoveredNodeId_)) hoveredNodeId_.clear();
+    refreshPlan();
+    ++selectionRevision_;
+    emit componentsChanged();
+    emit selectionChanged();
+    emit previewChanged();
+}
+
+void ExportWorkspaceController::applyPendingSnapshot()
+{
+    if (pendingSnapshot_.isEmpty()) return;
+    const auto snapshot = std::exchange(pendingSnapshot_, {});
+    updateSnapshot(snapshot);
+}
+
 void ExportWorkspaceController::reset()
 {
+    pendingSnapshot_.clear();
     picker_.clear();
     checkedNodeIds_.clear();
     filenameOverrides_.clear();
@@ -89,6 +122,41 @@ void ExportWorkspaceController::reset()
     emit selectionChanged();
     emit previewChanged();
     emit exportStateChanged();
+}
+
+QVariantMap ExportWorkspaceController::state() const
+{
+    QVariantMap names;
+    for (auto it = filenameOverrides_.cbegin(); it != filenameOverrides_.cend(); ++it) names.insert(it.key(), it.value());
+    return {{QStringLiteral("checked"), QStringList(checkedNodeIds_)}, {QStringLiteral("names"), names},
+            // The suggested folder is suggested again.
+            {QStringLiteral("destination"), destinationIsDefault_ ? QString{} : destination_},
+            {QStringLiteral("format"), format_}, {QStringLiteral("coordinates"), coordinates_},
+            {QStringLiteral("grouping"), grouping_}, {QStringLiteral("naming"), namingStrategy_},
+            {QStringLiteral("namingValue"), namingValue_}};
+}
+
+void ExportWorkspaceController::restoreState(const QVariantMap& state)
+{
+    if (state.isEmpty() || exporting_) return;
+    if (const auto folder = state.value(QStringLiteral("destination")).toString(); !folder.isEmpty()) setDestination(folder);
+    setFormat(state.value(QStringLiteral("format")).toString());
+    setCoordinates(state.value(QStringLiteral("coordinates")).toString());
+    setGrouping(state.value(QStringLiteral("grouping")).toString());
+    setNamingStrategy(state.value(QStringLiteral("naming")).toString());
+    setNamingValue(state.value(QStringLiteral("namingValue")).toString());
+    checkedNodeIds_.clear();
+    filenameOverrides_.clear();
+    const auto names = state.value(QStringLiteral("names")).toMap();
+    for (const auto& nodeId : state.value(QStringLiteral("checked")).toStringList()) {
+        const auto* component = picker_.find(nodeId);
+        if (!component || !component->exportable) continue;
+        checkedNodeIds_.append(nodeId);
+        if (names.contains(nodeId)) filenameOverrides_.insert(nodeId, names.value(nodeId).toString());
+    }
+    refreshPlan();
+    ++selectionRevision_;
+    emit selectionChanged();
 }
 
 void ExportWorkspaceController::setDocumentReady(const bool ready)
@@ -573,6 +641,7 @@ void ExportWorkspaceController::handleExportCompleted(const int succeededCount, 
         : tr("%1 exported, %2 failed").arg(succeededCount).arg(failedCount);
     emit planChanged();
     emit exportStateChanged();
+    applyPendingSnapshot();
 }
 
 void ExportWorkspaceController::handleExportFailed(const QString& message)
@@ -585,6 +654,7 @@ void ExportWorkspaceController::handleExportFailed(const QString& message)
     exportSummary_ = message;
     emit planChanged();
     emit exportStateChanged();
+    applyPendingSnapshot();
 }
 
 void ExportWorkspaceController::handleExportCanceled()

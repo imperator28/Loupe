@@ -17,6 +17,11 @@
 #include <TopExp.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <TDataStd_Name.hxx>
+#include <gp_Ax2.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
@@ -97,6 +102,41 @@ std::filesystem::path writeTwoDefinitionAssembly(const std::filesystem::path& fi
     shift.SetTranslation(gp_Vec(30.0, 0.0, 0.0));
     builder.Add(assembly, BRepBuilderAPI_Transform(cylinder, shift).Shape());
     shapes->AddShape(assembly, true);
+    return write(document, file, FixtureUnit::Millimeter);
+}
+
+std::filesystem::path writeDuplicatedDefinitionAssembly(const std::filesystem::path& file)
+{
+    const auto document = makeDocument(FixtureUnit::Millimeter);
+    const auto shapes = XCAFDoc_DocumentTool::ShapeTool(document->Main());
+    const auto named = [](const TDF_Label& label, const char* name) {
+        TDataStd_Name::Set(label, TCollection_ExtendedString(name));
+        return label;
+    };
+    const auto at = [](const double x, const double y) {
+        gp_Trsf shift;
+        shift.SetTranslation(gp_Vec(x, y, 0.0));
+        return TopLoc_Location(shift);
+    };
+    // Not its own mirror image: a step on one side, then a smaller one along it.
+    const auto bolt = [](const double length) {
+        const auto stem = BRepPrimAPI_MakeBox(4.0, 6.0, length).Shape();
+        const auto step = BRepPrimAPI_MakeBox(gp_Pnt(4.0, 0.0, 0.0), 2.0, 3.0, 5.0).Shape();
+        return BRepAlgoAPI_Fuse(stem, step).Shape();
+    };
+    gp_Trsf mirror;
+    mirror.SetMirror(gp_Ax2(gp_Pnt(0.0, 3.0, 0.0), gp_Dir(0.0, 1.0, 0.0)));
+    const TopoDS_Shape others[] = {bolt(30.0), bolt(20.0), BRepBuilderAPI_Transform(bolt(20.0), mirror, true).Shape()};
+    const char* const otherNames[] = {"Bolt", "Pin", "Bolt"};
+    const char* const units[] = {"Left", "Middle", "Right"};
+    const auto root = named(shapes->NewShape(), "Machine");
+    for (int index = 0; index < 3; ++index) {
+        const auto unit = named(shapes->NewShape(), units[index]);
+        shapes->AddComponent(unit, named(shapes->AddShape(bolt(20.0), false), "Bolt"), at(0.0, 0.0));
+        shapes->AddComponent(unit, named(shapes->AddShape(others[index], false), otherNames[index]), at(0.0, 50.0));
+        shapes->AddComponent(root, unit, at(100.0 * index, 0.0));
+    }
+    shapes->UpdateAssemblies();
     return write(document, file, FixtureUnit::Millimeter);
 }
 

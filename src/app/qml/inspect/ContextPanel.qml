@@ -7,6 +7,11 @@ import Loupe.App
 ElevatedPanel {
     id: root
     property var controller
+    // Rename the selected component, in the tree.
+    signal renameRequested()
+    readonly property var editor: controller && controller.assemblyEditor ? controller.assemblyEditor : null
+    readonly property bool oneSelected: controller !== null && controller !== undefined && controller.selectedNodeCount === 1
+                                        && controller.activeNodeId !== ""
     readonly property color foreground: theme ? theme.foreground : "transparent"
     readonly property color subduedForeground: theme ? theme.muted : "transparent"
 
@@ -29,285 +34,415 @@ ElevatedPanel {
         return 0
     }
 
-    ColumnLayout {
+    Flickable {
+        id: scroller
+        objectName: "propertiesScroller"
         anchors.fill: parent
         anchors.margins: root.theme.spacing3
-        spacing: root.theme.spacing2 + 2
-
-        PanelTitle {
-            theme: root.theme
-            text: !controller || controller.selectedNodeCount === 0 ? qsTr("Document properties")
-                  : controller.selectedNodeCount === 1 ? qsTr("Component properties") : qsTr("Selection properties")
-            detail: controller && controller.selectedNodeCount > 1 ? qsTr("%1 bodies").arg(controller.selectedNodeCount) : ""
-        }
-        Label {
-            visible: controller && controller.activeNodeId !== ""
-            text: qsTr("Surface area  %1 mm²").arg(Number(controller ? controller.activeSurfaceAreaMm2 : 0).toLocaleString(Qt.locale(), 'f', 2))
-            color: root.subduedForeground
-            Layout.fillWidth: true
-        }
-        Label {
-            visible: controller && controller.activeNodeId !== ""
-            text: qsTr("Volume  %1 mm³").arg(Number(controller ? controller.activeVolumeMm3 : 0).toLocaleString(Qt.locale(), 'f', 2))
-            color: root.subduedForeground
-            Layout.fillWidth: true
+        clip: true
+        contentWidth: width
+        contentHeight: rows.height
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+        // In the margin beside the rows, not over them.
+        ScrollBar.vertical: ScrollBar {
+            parent: root
+            x: root.width - width
+            y: scroller.y
+            height: scroller.height
+            policy: scroller.interactive ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
         }
 
-        Label { visible: controller && controller.activeNodeId !== ""; text: qsTr("Assignment scope"); color: root.foreground }
-        ThemedComboBox {
-            id: assignmentScope
-            theme: root.theme
-            visible: controller && controller.activeNodeId !== ""
-            Layout.fillWidth: true
-            model: [{ text: qsTr("This occurrence"), value: "occurrence" }, { text: qsTr("All instances"), value: "definition" }]
-            textRole: "text"
-            valueRole: "value"
-        }
-
-        Label { visible: controller && controller.activeNodeId !== ""; text: qsTr("Material"); color: root.foreground }
-        ThemedComboBox {
-            id: materialSelector
-            theme: root.theme
-            visible: controller && controller.activeNodeId !== ""
-            Layout.fillWidth: true
-            textRole: "text"
-            valueRole: "value"
-            model: controller ? controller.materials.materials : []
-            currentIndex: root.materialIndex(controller ? controller.activeMaterialId : "")
-            delegate: ItemDelegate {
-                required property var modelData
-                width: materialSelector.width
-                contentItem: RowLayout {
-                    spacing: 8
-                    Rectangle { implicitWidth: 12; implicitHeight: 12; color: modelData.color; border.color: root.theme.border; visible: modelData.value !== "" }
-                    Label { text: modelData.text; color: root.foreground; Layout.fillWidth: true }
-                }
-            }
-            onActivated: function(index) {
-                if (controller) controller.assignActiveMaterial(currentValue, assignmentScope.currentValue)
-            }
-        }
-        RowLayout {
-            visible: controller && controller.activeNodeId !== ""
-            Layout.fillWidth: true
-            ThemedButton {
-                Layout.fillWidth: true
-                theme: root.theme
-                text: qsTr("Add material")
-                onClicked: materialDialog.open()
-            }
-            ThemedButton {
-                theme: root.theme
-                text: qsTr("Manage")
-                onClicked: materialManager.open()
-            }
-        }
-        Label {
-            visible: controller && controller.selectedNodeCount > 0
-            text: qsTr("Estimated mass  %1").arg(controller ? controller.estimatedMassLabel : "")
-            color: root.theme.accent
-            font.bold: true
-            Layout.fillWidth: true
-        }
-
-        Label { visible: controller && controller.activeNodeId !== ""; text: qsTr("Appearance"); color: root.foreground }
-        RowLayout {
-            visible: controller && controller.activeNodeId !== ""
-            Layout.fillWidth: true
-            ThemedButton {
-                id: appearanceSwatch
-                theme: root.theme
-                Layout.minimumWidth: 42
-                Layout.minimumHeight: 32
-                text: ""
-                background: Rectangle {
-                    radius: 3
-                    color: controller && controller.activeResolvedAppearanceColor.length > 0
-                           ? controller.activeResolvedAppearanceColor : root.theme.neutralBody
-                    border.color: root.theme.border
-                }
-                onClicked: appearanceDialog.open()
-                ThemedToolTip {
-                    theme: root.theme
-                    text: qsTr("Set body color")
-                    visible: parent.hovered
-                }
-            }
-            ThemedButton {
-                theme: root.theme
-                text: qsTr("Clear")
-                enabled: controller && controller.activeAppearanceColor !== ""
-                onClicked: controller.clearActiveAppearanceColor(assignmentScope.currentValue)
-            }
-        }
-
-        // How see-through the selection is. Make transparent starts it at the default;
-        // all the way right makes it opaque again.
-        Label { visible: controller && controller.activeNodeId !== ""; text: qsTr("Opacity"); color: root.foreground }
-        RowLayout {
-            visible: controller && controller.activeNodeId !== ""
-            Layout.fillWidth: true
-            spacing: root.theme.spacing2
-            ThemedSlider {
-                id: opacitySlider
-                objectName: "opacitySlider"
-                theme: root.theme
-                Layout.fillWidth: true
-                Layout.minimumWidth: 80
-                from: 0.1
-                to: 1
-                stepSize: 0.05
-                value: controller && controller.visibilityRevision >= 0 && controller.selectedNodeCount >= 0
-                       ? controller.selectionOpacity() : 1
-                Accessible.name: qsTr("Opacity")
-                onMoved: if (controller) controller.setSelectionOpacity(value)
-            }
-            Label {
-                objectName: "opacityValue"
-                Layout.preferredWidth: opacityMetrics.width
-                horizontalAlignment: Text.AlignRight
-                text: qsTr("%1%").arg(Math.round(opacitySlider.value * 100))
-                color: root.subduedForeground
-                font.features: { "tnum": 1 }
-                TextMetrics { id: opacityMetrics; text: "100%" }
-            }
-        }
-        // Only for a transparent selection: edges on by default, off for a clean ghost.
-        ThemedSwitch {
-            objectName: "transparentEdgesSwitch"
-            theme: root.theme
-            visible: controller && controller.activeNodeId !== "" && opacitySlider.value < 0.995
-            text: qsTr("Show edges when transparent")
-            checked: controller && controller.visibilityRevision >= 0 && controller.selectedNodeCount >= 0
-                     ? controller.selectionShowsTransparentEdges() : true
-            onToggled: if (controller) controller.setSelectionTransparentEdges(checked)
-        }
-        // Whether a click in the view takes the part. On by default, transparent or not; off,
-        // clicks pass through it to what is behind (Fusion's Selectable, Rhino's Lock). The
-        // tree still selects it, which is how it is turned back on.
-        ThemedSwitch {
-            objectName: "selectableSwitch"
-            theme: root.theme
-            visible: controller && controller.activeNodeId !== ""
-            text: qsTr("Selectable in the view")
-            checked: controller && controller.visibilityRevision >= 0 && controller.selectedNodeCount >= 0
-                     ? controller.selectionSelectable() : true
-            onToggled: if (controller) controller.setSelectionSelectable(checked)
-        }
-        Label {
-            Layout.fillWidth: true
-            visible: controller && controller.activeNodeId !== "" && controller.visibilityRevision >= 0
-                     && !controller.selectionSelectable()
-            text: qsTr("Clicks in the view pass through to what is behind. Select it in the tree to change this.")
-            wrapMode: Text.WordWrap
-            color: root.subduedForeground
-            font.pixelSize: root.theme.fontCaption
-        }
-
-        // Document-level: shown when nothing is selected, where this panel otherwise only
-        // carries its title.
         ColumnLayout {
-            objectName: "partColorControls"
-            visible: controller && controller.selectedNodeCount === 0
-                     && controller.documentState === AppState.TreeReady
-            Layout.fillWidth: true
-            spacing: root.theme.spacing2
-            Label { text: qsTr("Part colours"); color: root.foreground }
+            id: rows
+            width: scroller.width
+            // Fills a tall panel; taller than a short one, which then scrolls.
+            height: Math.max(implicitHeight, scroller.height)
+            spacing: root.theme.spacing2 + 2
+
+            PanelTitle {
+                theme: root.theme
+                text: !controller || controller.selectedNodeCount === 0 ? qsTr("Document properties")
+                      : controller.selectedNodeCount === 1 ? qsTr("Component properties") : qsTr("Selection properties")
+            }
+            // What the values below are of, and what a change to them applies to.
             RowLayout {
                 Layout.fillWidth: true
-                ThemedComboBox {
-                    id: partColorMode
-                    objectName: "partColorMode"
-                    theme: root.theme
+                visible: selectionName.text.length > 0
+                spacing: root.theme.spacing1
+                Label {
+                    id: selectionName
+                    objectName: "selectionName"
                     Layout.fillWidth: true
-                    textRole: "text"
-                    valueRole: "value"
-                    model: [{ text: qsTr("File colours"), value: "file" },
-                            { text: qsTr("Auto · cool shades"), value: "shades" },
-                            { text: qsTr("Auto · warm shades"), value: "warm" },
-                            { text: qsTr("Auto · muted"), value: "muted" },
-                            { text: qsTr("Auto · high contrast"), value: "vivid" }]
-                    currentIndex: Math.max(0, indexOfValue(controller ? controller.partColorMode : "file"))
-                    onActivated: if (controller) controller.partColorMode = currentValue
+                    visible: text.length > 0
+                    text: {
+                        const revision = root.editor ? root.editor.revision : 0
+                        if (!controller || controller.activeNodeId === "" || controller.selectedNodeCount === 0) return ""
+                        const name = controller.nodeDisplayName(controller.activeNodeId)
+                        const others = controller.selectedNodeCount - 1
+                        if (others === 0) return name
+                        if (name.length === 0) return qsTr("%1 selected").arg(others + 1)
+                        return others === 1 ? qsTr("%1 + 1 other").arg(name) : qsTr("%1 + %2 others").arg(name).arg(others)
+                    }
+                    elide: Text.ElideRight
+                    color: root.foreground
+                }
+                IconButton {
+                    objectName: "renameButton"
+                    theme: root.theme
+                    visible: root.oneSelected && root.editor !== null && root.editor.revision >= 0
+                             && root.editor.canRename(root.controller.activeNodeId)
+                    glyph: "rename"
+                    Accessible.name: qsTr("Rename")
+                    onClicked: root.renameRequested()
+                    ThemedToolTip { theme: root.theme; text: qsTr("Rename (F2)"); visible: parent.hovered }
+                }
+            }
+            // The file's own name, when another is given here.
+            RowLayout {
+                Layout.fillWidth: true
+                visible: root.oneSelected && root.editor !== null && root.editor.revision >= 0
+                         && root.editor.isRenamed(root.controller.activeNodeId)
+                Label {
+                    objectName: "originalName"
+                    Layout.fillWidth: true
+                    text: parent.visible ? qsTr("Original: %1").arg(root.editor.sourceName(root.controller.activeNodeId)) : ""
+                    elide: Text.ElideRight
+                    color: root.subduedForeground
+                }
+                ThemedButton {
+                    objectName: "revertNameButton"
+                    theme: root.theme
+                    text: qsTr("Revert name")
+                    onClicked: root.editor.revertName(root.controller.activeNodeId)
+                }
+            }
+            Label {
+                visible: controller && controller.activeNodeId !== ""
+                text: qsTr("Surface area  %1 mm²").arg(Number(controller ? controller.activeSurfaceAreaMm2 : 0).toLocaleString(Qt.locale(), 'f', 2))
+                color: root.subduedForeground
+                Layout.fillWidth: true
+            }
+            Label {
+                visible: controller && controller.activeNodeId !== ""
+                text: qsTr("Volume  %1 mm³").arg(Number(controller ? controller.activeVolumeMm3 : 0).toLocaleString(Qt.locale(), 'f', 2))
+                color: root.subduedForeground
+                Layout.fillWidth: true
+            }
+
+            Label { visible: controller && controller.activeNodeId !== ""; text: qsTr("Assignment scope"); color: root.foreground }
+            ThemedComboBox {
+                id: assignmentScope
+                theme: root.theme
+                visible: controller && controller.activeNodeId !== ""
+                Layout.fillWidth: true
+                model: [{ text: qsTr("This occurrence"), value: "occurrence" }, { text: qsTr("All instances"), value: "definition" }]
+                textRole: "text"
+                valueRole: "value"
+            }
+
+            Label { visible: controller && controller.activeNodeId !== ""; text: qsTr("Material"); color: root.foreground }
+            ThemedComboBox {
+                id: materialSelector
+                theme: root.theme
+                visible: controller && controller.activeNodeId !== ""
+                Layout.fillWidth: true
+                textRole: "text"
+                valueRole: "value"
+                model: controller ? controller.materials.materials : []
+                readonly property bool mixed: controller !== null && controller !== undefined && controller.activeMaterialMixed === true
+                // No entry when the parts differ, so picking any one, "none" included, is a change.
+                currentIndex: mixed ? -1 : root.materialIndex(controller ? controller.activeMaterialId : "")
+                displayText: mixed ? qsTr("Mixed") : currentText
+                objectName: "materialSelector"
+                delegate: ItemDelegate {
+                    required property var modelData
+                    width: materialSelector.width
+                    contentItem: RowLayout {
+                        spacing: 8
+                        Rectangle { implicitWidth: 12; implicitHeight: 12; color: modelData.color; border.color: root.theme.border; visible: modelData.value !== "" }
+                        Label { text: modelData.text; color: root.foreground; Layout.fillWidth: true }
+                    }
+                }
+                onActivated: function(index) {
+                    if (controller) controller.assignActiveMaterial(currentValue, assignmentScope.currentValue)
+                }
+            }
+            RowLayout {
+                visible: controller && controller.activeNodeId !== ""
+                Layout.fillWidth: true
+                ThemedButton {
+                    Layout.fillWidth: true
+                    theme: root.theme
+                    text: qsTr("Add material")
+                    onClicked: materialDialog.open()
                 }
                 ThemedButton {
                     theme: root.theme
-                    text: qsTr("Shuffle")
-                    enabled: controller && controller.partColorMode !== "file"
-                    onClicked: controller.shufflePartColors()
+                    text: qsTr("Manage")
+                    onClicked: materialManager.open()
+                }
+            }
+            Label {
+                visible: controller && controller.selectedNodeCount > 0
+                text: qsTr("Estimated mass  %1").arg(controller ? controller.estimatedMassLabel : "")
+                color: root.theme.accent
+                font.bold: true
+                Layout.fillWidth: true
+            }
+
+            Label { visible: controller && controller.activeNodeId !== ""; text: qsTr("Appearance"); color: root.foreground }
+            RowLayout {
+                visible: controller && controller.activeNodeId !== ""
+                Layout.fillWidth: true
+                ThemedButton {
+                    id: appearanceSwatch
+                    theme: root.theme
+                    Layout.minimumWidth: 42
+                    Layout.minimumHeight: 32
+                    text: ""
+                    readonly property bool mixed: controller !== null && controller !== undefined && controller.activeAppearanceMixed === true
+                    Accessible.name: mixed ? qsTr("Body color, mixed") : qsTr("Body color")
+                    background: Rectangle {
+                        radius: 3
+                        color: controller && controller.activeResolvedAppearanceColor.length > 0
+                               ? controller.activeResolvedAppearanceColor : root.theme.neutralBody
+                        border.color: root.theme.border
+                        // Split between the selected parts' colours when they differ.
+                        Row {
+                            anchors.fill: parent
+                            anchors.margins: 1
+                            visible: appearanceSwatch.mixed
+                            Repeater {
+                                model: appearanceSwatch.mixed ? controller.activeAppearanceColors : []
+                                delegate: Rectangle {
+                                    required property string modelData
+                                    width: parent.width / Math.max(1, controller.activeAppearanceColors.length)
+                                    height: parent.height
+                                    color: modelData.length > 0 ? modelData : root.theme.neutralBody
+                                }
+                            }
+                        }
+                    }
+                    onClicked: appearanceDialog.open()
                     ThemedToolTip {
                         theme: root.theme
-                        text: qsTr("Rearrange which part gets which colour")
+                        text: qsTr("Set body color")
                         visible: parent.hovered
                     }
                 }
+                ThemedButton {
+                    theme: root.theme
+                    text: qsTr("Clear")
+                    enabled: controller && controller.activeAppearanceOverridden
+                    onClicked: controller.clearActiveAppearanceColor(assignmentScope.currentValue)
+                }
             }
-            ThemedCheckBox {
+            // Undoes the last material or colour change, on every part it was made to.
+            RowLayout {
+                objectName: "appearanceUndoRow"
+                visible: controller && (controller.canUndoAppearance === true || controller.canRedoAppearance === true)
+                Layout.fillWidth: true
+                ThemedButton {
+                    objectName: "undoAppearanceButton"
+                    Layout.fillWidth: true
+                    theme: root.theme
+                    text: qsTr("Undo")
+                    Accessible.name: qsTr("Undo material or colour change")
+                    enabled: controller && controller.canUndoAppearance === true
+                    onClicked: controller.undoAppearance()
+                    ThemedToolTip { theme: root.theme; text: qsTr("Undo the last material or colour change"); visible: parent.hovered }
+                }
+                ThemedButton {
+                    objectName: "redoAppearanceButton"
+                    Layout.fillWidth: true
+                    theme: root.theme
+                    text: qsTr("Redo")
+                    Accessible.name: qsTr("Redo material or colour change")
+                    enabled: controller && controller.canRedoAppearance === true
+                    onClicked: controller.redoAppearance()
+                }
+            }
+
+            // How see-through the selection is. Make transparent starts it at the default;
+            // all the way right makes it opaque again.
+            Label { visible: controller && controller.activeNodeId !== ""; text: qsTr("Opacity"); color: root.foreground }
+            RowLayout {
+                visible: controller && controller.activeNodeId !== ""
+                Layout.fillWidth: true
+                spacing: root.theme.spacing2
+                ThemedSlider {
+                    id: opacitySlider
+                    objectName: "opacitySlider"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 80
+                    from: 0.1
+                    to: 1
+                    stepSize: 0.05
+                    value: controller && controller.visibilityRevision >= 0 && controller.selectedNodeCount >= 0
+                           ? controller.selectionOpacity() : 1
+                    Accessible.name: qsTr("Opacity")
+                    onMoved: if (controller) controller.setSelectionOpacity(value)
+                }
+                Label {
+                    id: opacityLabel
+                    objectName: "opacityValue"
+                    Layout.preferredWidth: Math.ceil(opacityMetrics.advanceWidth) + 1
+                    horizontalAlignment: Text.AlignRight
+                    text: qsTr("%1%").arg(Math.round(opacitySlider.value * 100))
+                    color: root.subduedForeground
+                    font.features: { "tnum": 1 }
+                    TextMetrics { id: opacityMetrics; font: opacityLabel.font; text: qsTr("%1%").arg(100) }
+                }
+            }
+            // Only for a transparent selection: edges on by default, off for a clean ghost.
+            ThemedSwitch {
+                objectName: "transparentEdgesSwitch"
                 theme: root.theme
-                text: qsTr("Recolour parts with file colours")
-                visible: controller && controller.partColorMode !== "file"
-                checked: controller ? controller.recolorFileColors : false
-                onClicked: if (controller) controller.recolorFileColors = checked
+                visible: controller && controller.activeNodeId !== "" && opacitySlider.value < 0.995
+                Layout.fillWidth: true
+                text: qsTr("Show edges when transparent")
+                checked: controller && controller.visibilityRevision >= 0 && controller.selectedNodeCount >= 0
+                         ? controller.selectionShowsTransparentEdges() : true
+                onToggled: if (controller) controller.setSelectionTransparentEdges(checked)
+            }
+            // Whether a click in the view takes the part. On by default, transparent or not; off,
+            // clicks pass through it to what is behind (Fusion's Selectable, Rhino's Lock). The
+            // tree still selects it, which is how it is turned back on.
+            ThemedSwitch {
+                objectName: "selectableSwitch"
+                theme: root.theme
+                visible: controller && controller.activeNodeId !== ""
+                Layout.fillWidth: true
+                text: qsTr("Selectable in the view")
+                checked: controller && controller.visibilityRevision >= 0 && controller.selectedNodeCount >= 0
+                         ? controller.selectionSelectable() : true
+                onToggled: if (controller) controller.setSelectionSelectable(checked)
             }
             Label {
                 Layout.fillWidth: true
-                wrapMode: Text.Wrap
-                visible: controller && controller.fileColorsUniform
-                text: controller && controller.partColorMode !== "file"
-                      ? qsTr("This file gives every part the same colour, so automatic colours apply to all of them.")
-                      : qsTr("This file gives every part the same colour. An automatic palette tells them apart.")
+                visible: controller && controller.activeNodeId !== "" && controller.visibilityRevision >= 0
+                         && !controller.selectionSelectable()
+                text: qsTr("Clicks in the view pass through to what is behind. Select it in the tree to change this.")
+                wrapMode: Text.WordWrap
                 color: root.subduedForeground
+                font.pixelSize: root.theme.fontCaption
             }
 
-            // How long this file took to open, against the clock from opening it -- the
-            // figures to set against another CAD program's. History lists every open.
-            Rectangle {
+            // Document-level: shown when nothing is selected, where this panel otherwise only
+            // carries its title.
+            ColumnLayout {
+                objectName: "partColorControls"
+                visible: controller && controller.selectedNodeCount === 0
+                         && controller.documentState === AppState.TreeReady
                 Layout.fillWidth: true
-                Layout.topMargin: root.theme.spacing3
-                Layout.preferredHeight: 1
-                color: root.theme.border
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                Label { text: qsTr("Opening time"); color: root.foreground; Layout.fillWidth: true }
-                Label {
-                    visible: root.openTiming.cached === true
-                    text: qsTr("from cache")
-                    color: root.subduedForeground
-                    font.pixelSize: root.theme.fontCaption
-                }
-            }
-            Repeater {
-                model: [{ key: "viewMs", label: qsTr("Ready to view"), hint: qsTr("The first parts are on screen; the model can be turned and zoomed") },
-                        { key: "previewMs", label: qsTr("All parts shown"), hint: qsTr("Every part is on screen, at preview detail") },
-                        { key: "fullMs", label: qsTr("Fully detailed"), hint: qsTr("Every part at full detail, ready to measure and export") }]
-                delegate: RowLayout {
-                    required property var modelData
+                spacing: root.theme.spacing2
+                Label { text: qsTr("Part colours"); color: root.foreground }
+                RowLayout {
                     Layout.fillWidth: true
-                    Label {
+                    ThemedComboBox {
+                        id: partColorMode
+                        objectName: "partColorMode"
+                        theme: root.theme
                         Layout.fillWidth: true
-                        text: modelData.label
-                        color: root.subduedForeground
-                        HoverHandler { id: timingHover }
-                        ThemedToolTip { theme: root.theme; text: modelData.hint; visible: timingHover.hovered }
+                        textRole: "text"
+                        valueRole: "value"
+                        model: [{ text: qsTr("File colours"), value: "file" },
+                                { text: qsTr("Auto · cool shades"), value: "shades" },
+                                { text: qsTr("Auto · warm shades"), value: "warm" },
+                                { text: qsTr("Auto · muted"), value: "muted" },
+                                { text: qsTr("Auto · high contrast"), value: "vivid" }]
+                        currentIndex: Math.max(0, indexOfValue(controller ? controller.partColorMode : "file"))
+                        onActivated: if (controller) controller.partColorMode = currentValue
                     }
-                    Label {
-                        objectName: "openTiming-" + modelData.key
-                        text: root.formatDuration(root.openTiming[modelData.key])
-                        color: root.foreground
-                        font.features: { "tnum": 1 }
+                    ThemedButton {
+                        theme: root.theme
+                        text: qsTr("Shuffle")
+                        enabled: controller && controller.partColorMode !== "file"
+                        onClicked: controller.shufflePartColors()
+                        ThemedToolTip {
+                            theme: root.theme
+                            text: qsTr("Rearrange which part gets which colour")
+                            visible: parent.hovered
+                        }
                     }
                 }
+                ThemedCheckBox {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: qsTr("Recolour parts with file colours")
+                    visible: controller && controller.partColorMode !== "file"
+                    checked: controller ? controller.recolorFileColors : false
+                    onClicked: if (controller) controller.recolorFileColors = checked
+                }
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    visible: controller && controller.fileColorsUniform
+                    text: controller && controller.partColorMode !== "file"
+                          ? qsTr("This file gives every part the same colour, so automatic colours apply to all of them.")
+                          : qsTr("This file gives every part the same colour. An automatic palette tells them apart.")
+                    color: root.subduedForeground
+                }
+
+                // How long this file took to open, against the clock from opening it -- the
+                // figures to set against another CAD program's. History lists every open.
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.topMargin: root.theme.spacing3
+                    Layout.preferredHeight: 1
+                    color: root.theme.border
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { text: qsTr("Opening time"); color: root.foreground; Layout.fillWidth: true }
+                    Label {
+                        visible: root.openTiming.cached === true
+                        text: qsTr("from cache")
+                        color: root.subduedForeground
+                        font.pixelSize: root.theme.fontCaption
+                    }
+                }
+                Repeater {
+                    model: [{ key: "viewMs", label: qsTr("Ready to view"), hint: qsTr("The first parts are on screen; the model can be turned and zoomed") },
+                            { key: "previewMs", label: qsTr("All parts shown"), hint: qsTr("Every part is on screen, at preview detail") },
+                            { key: "fullMs", label: qsTr("Fully detailed"), hint: qsTr("Every part at full detail, ready to measure and export") }]
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Label {
+                            Layout.fillWidth: true
+                            text: modelData.label
+                            color: root.subduedForeground
+                            HoverHandler { id: timingHover }
+                            ThemedToolTip { theme: root.theme; text: modelData.hint; visible: timingHover.hovered }
+                        }
+                        Label {
+                            objectName: "openTiming-" + modelData.key
+                            text: root.formatDuration(root.openTiming[modelData.key])
+                            color: root.foreground
+                            font.features: { "tnum": 1 }
+                        }
+                    }
+                }
+                ThemedButton {
+                    objectName: "openHistoryButton"
+                    theme: root.theme
+                    Layout.topMargin: root.theme.spacing1
+                    text: qsTr("Opening History…")
+                    onClicked: openHistoryDialog.open()
+                }
             }
-            ThemedButton {
-                objectName: "openHistoryButton"
-                theme: root.theme
-                Layout.topMargin: root.theme.spacing1
-                text: qsTr("Opening History…")
-                onClicked: openHistoryDialog.open()
-            }
+            Item { Layout.fillHeight: true }
         }
-        Item { Layout.fillHeight: true }
+    }
+
+    // The right-click menus' Set colour… and Set material….
+    function chooseColour() { appearanceDialog.open() }
+    function chooseMaterial() {
+        materialSelector.forceActiveFocus()
+        materialSelector.popup.open()
     }
 
     readonly property var openTiming: controller ? controller.openTiming : ({})

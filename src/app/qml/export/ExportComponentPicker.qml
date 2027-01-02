@@ -107,7 +107,8 @@ Inspect.ElevatedPanel {
             detail: root.draft && root.draft.fileCount === 1 ? qsTr("1 file") : qsTr("%1 files").arg(root.draft ? root.draft.fileCount : 0)
         }
 
-        RowLayout {
+        // Side by side, or one under the other when the panel is narrow.
+        Flow {
             Layout.fillWidth: true
             spacing: root.theme.spacing2
 
@@ -121,7 +122,6 @@ Inspect.ElevatedPanel {
                 text: qsTr("Deselect all")
                 onClicked: if (root.draft) root.draft.setAllChecked(false)
             }
-            Item { Layout.fillWidth: true }
         }
 
         Inspect.ThemedTextField {

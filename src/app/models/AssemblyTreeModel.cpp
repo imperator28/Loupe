@@ -20,8 +20,16 @@ void AssemblyTreeModel::replaceSnapshot(const std::vector<SnapshotNode>& nodes)
         return;
     }
     emit layoutAboutToBeChanged();
+    // An index a view holds on to follows its node: without this it stayed on the node's old
+    // place, and the rows after a move showed other parts than were there.
+    const auto held = persistentIndexList();
+    QStringList heldIds;
+    for (const auto& index : held) heldIds.append(stableIdAt(index));
     nodes_ = nodes;
     rebuildIndex();
+    QModelIndexList moved;
+    for (const auto& id : heldIds) moved.append(indexForStableId(id));
+    changePersistentIndexList(held, moved);
     emit layoutChanged();
 }
 

@@ -3,6 +3,7 @@
 #include "app/drawing/DrawingWorkspaceController.h"
 #include "app/export/ExportWorkspaceController.h"
 #include "app/models/AssemblyTreeModel.h"
+#include "app/models/VisibilityModel.h"
 #include "app/models/ThemePreference.h"
 #include "app/platform/FileAssociation.h"
 #include "app/platform/UpdateController.h"
@@ -10,11 +11,13 @@
 #include "app/platform/WindowChrome.h"
 #include "app/render/CadEdgeGeometry.h"
 #include "app/render/HandleRingGeometry.h"
+#include "app/sheet/SheetView.h"
 #include "app/render/ExplodeLineGeometry.h"
 #include "app/render/MeshGeometry.h"
 #include "app/tools/CaptureController.h"
 #include "app/tools/MeasurementController.h"
 #include "app/tools/SectionController.h"
+#include "core/domain/AssemblyTypes.h"
 #include "protocol/GeometryPayload.h"
 
 #include <functional>
@@ -30,6 +33,7 @@
 #include <QQmlEngine>
 #include <QQmlContext>
 #include <QQmlExpression>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJSValue>
 #include <QQuaternion>
@@ -43,6 +47,7 @@
 #include <QScopeGuard>
 #include <QtTest/QSignalSpy>
 #include <QtTest/QTest>
+#include <QWheelEvent>
 #include <QStandardPaths>
 #include <qqml.h>
 
@@ -97,8 +102,13 @@ private slots:
     void tabsDragToReorderAndOffTheStripIntoANewWindow();
     void mainLoads();
     void sidePanelsDragWithinTheirLimitsAndRemember();
+    void windowsAndTabsComeBackAfterARestart();
+    void the3dViewFillsItsPanelToTheRoundedEdge();
     void exportPickerCheckboxUpdatesDraft();
     void inspectionTaskPanelsLoad();
+    void nothingInAPanelIsCutOffAtItsEdge_data();
+    void nothingInAPanelIsCutOffAtItsEdge();
+    void dialogsShowAllOfTheirContent();
     void captureProgressStaysInCapturePanel();
     void measurementFaceHighlightLoadsTopology();
     void sectionViewActivatesWithRenderedMesh();
@@ -118,10 +128,19 @@ private slots:
     void drawingWorkspaceQueuesOnePartAtSeveralViews();
     void inspectTreeRevealCallsIntoTheModelWithoutAQmlError();
     void inspectTreeTakesModifierClicksAndShiftRanges();
+    void inspectTreeStaysWithinItsRowsWhenTheyShrink();
+    void inspectTreeRenamesAndDragsRows();
+    void theDatumIsPickedOnAFaceAndTyped();
+    void theCoordinateSystemIsPickedOnTheModel();
     void drawingPreviewBuildsDrawablePathsFromProjectedGeometry();
     void drawingPreviewOrientationAndScaleSurviveTheScreenTransform();
     void drawingPreviewZoomKeepsThePointUnderTheCursorFixed();
     void drawingQueueThumbnailFlattensTheCapturedPreview();
+    void aDrawingIsShownFlatAndMeasuredWhereItIsClicked();
+    void aDrawingIsEditedFromItsToolbar();
+    void whatIsAddedToADrawingHasItsLookInAStripOfItsOwn();
+    void aDrawingsLayersAreEditedInTheirList();
+    void aDrawingsTabHasNothingOfTheThreeDimensionalTools();
 };
 
 void QmlSmokeTest::initTestCase()
@@ -130,13 +149,15 @@ void QmlSmokeTest::initTestCase()
     qmlRegisterType<loupe::app::ApplicationController>("Loupe.App", 1, 0, "ApplicationController");
     qmlRegisterType<loupe::app::DocumentTabs>("Loupe.App", 1, 0, "DocumentTabs");
     qmlRegisterType<loupe::app::platform::FileAssociation>("Loupe.App", 1, 0, "FileAssociation");
-    static loupe::app::platform::WindowManager windowManager;
-    qmlRegisterSingletonInstance("Loupe.App", 1, 0, "Windows", &windowManager);
+    // One per engine: an instance registered for all of them works only in the first.
+    qmlRegisterSingletonType<loupe::app::platform::WindowManager>("Loupe.App", 1, 0, "Windows",
+        [](QQmlEngine*, QJSEngine*) -> QObject* { return new loupe::app::platform::WindowManager; });
     qmlRegisterType<loupe::app::models::ThemePreference>("Loupe.App", 1, 0, "ThemePreference");
     qmlRegisterType<loupe::app::platform::WindowChrome>("Loupe.App", 1, 0, "WindowChrome");
     qmlRegisterType<loupe::app::render::MeshGeometry>("Loupe.App", 1, 0, "MeshGeometry");
     qmlRegisterType<loupe::app::render::CadEdgeGeometry>("Loupe.App", 1, 0, "CadEdgeGeometry");
     qmlRegisterType<loupe::app::render::HandleRingGeometry>("Loupe.App", 1, 0, "HandleRingGeometry");
+    qmlRegisterType<loupe::app::sheet::SheetView>("Loupe.App", 1, 0, "SheetView");
     qmlRegisterType<loupe::app::render::ExplodeLineGeometry>("Loupe.App", 1, 0, "ExplodeLineGeometry");
     // One per engine (the app has one). Checks GitHub for a newer release at launch (#3).
     qmlRegisterSingletonType<loupe::app::platform::UpdateController>("Loupe.App", 1, 0, "Updates",
@@ -160,6 +181,8 @@ void QmlSmokeTest::mainLoads()
     };
     const auto upperStep = acceptsUrls({QUrl(QStringLiteral("file:///tmp/model.STEP"))});
     const auto shortStep = acceptsUrls({QUrl(QStringLiteral("file:///tmp/model.stp"))});
+    const auto drawing = acceptsUrls({QUrl(QStringLiteral("file:///tmp/plate.DXF"))});
+    QVERIFY(drawing.first && drawing.second);
     const auto unsupported = acceptsUrls({QUrl(QStringLiteral("file:///tmp/model.obj"))});
     const auto multiple = acceptsUrls({QUrl(QStringLiteral("file:///tmp/a.step")),
                                        QUrl(QStringLiteral("file:///tmp/b.step"))});
@@ -488,6 +511,115 @@ void QmlSmokeTest::tabsDragToReorderAndOffTheStripIntoANewWindow()
     opened->close();
 }
 
+void QmlSmokeTest::windowsAndTabsComeBackAfterARestart()
+{
+    QTemporaryDir files;
+    const auto session = QDir(files.path()).filePath(QStringLiteral("session"));
+    const auto file = [&files](const QString& name) {
+        return QVariantMap{{QStringLiteral("path"), QDir(files.path()).filePath(name)}, {QStringLiteral("upAxis"), QStringLiteral("Y")},
+                           {QStringLiteral("workspace"), 1}};
+    };
+    const auto tabsOf = [](QObject* window) { return qobject_cast<loupe::app::DocumentTabs*>(window->property("documents").value<QObject*>()); };
+    const auto names = [&](QObject* window) {
+        QStringList result;
+        for (int index = 0; index < tabsOf(window)->count(); ++index) result << tabsOf(window)->documentAt(index)->documentName();
+        return result.join(QStringLiteral(", "));
+    };
+    QQmlEngine engine;
+    auto* windows = engine.singletonInstance<loupe::app::platform::WindowManager*>("Loupe.App", "Windows");
+    QVERIFY(windows != nullptr);
+    windows->setSessionPath(session);
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_MAIN_QML_PATH)));
+    {
+        std::unique_ptr<QObject> object(component.create());
+        QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+        // Nothing open: nothing kept, and nothing to come back to.
+        QVERIFY(!windows->saveSession());
+        QVERIFY(!QFile::exists(session));
+        windows->restoreSession(object.get());
+        QCOMPARE(tabsOf(object.get())->count(), 1);
+
+        auto* tabs = tabsOf(object.get());
+        tabs->documentAt(0)->setSession(file(QStringLiteral("a.step")));
+        tabs->add()->setSession(file(QStringLiteral("b.step")));
+        tabs->add()->setSession(file(QStringLiteral("c.step")));
+        tabs->add(); // empty: left out
+        tabs->setActiveIndex(1);
+        auto* second = qobject_cast<QQuickWindow*>(windows->openWindowWith(new loupe::app::ApplicationController, object.get(), 300, 200));
+        QVERIFY(second != nullptr);
+        second->resize(1000, 640);
+        tabsOf(second)->documentAt(0)->setSession(file(QStringLiteral("d.step")));
+        QTRY_COMPARE_WITH_TIMEOUT(second->size(), QSize(1000, 640), 3000);
+        QVERIFY(windows->saveSession());
+        second->close();
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    std::unique_ptr<QObject> object(component.create());
+    windows->restoreSession(object.get());
+    // Read once: a file that stops Loupe from starting would do it only once.
+    QVERIFY(!QFile::exists(session));
+    QObject* second = nullptr;
+    for (auto* window : QGuiApplication::topLevelWindows())
+        if (window != object.get() && window->isVisible() && window->property("documents").isValid()) second = window;
+    QVERIFY(second != nullptr);
+    // Whichever of the two was behind comes first.
+    auto* three = tabsOf(object.get())->count() == 3 ? object.get() : second;
+    auto* one = three == second ? object.get() : second;
+    QCOMPARE(names(three), QStringLiteral("a.step, b.step, c.step"));
+    QCOMPARE(tabsOf(three)->activeIndex(), 1);
+    QCOMPARE(names(one), QStringLiteral("d.step"));
+    QTRY_COMPARE_WITH_TIMEOUT(qobject_cast<QWindow*>(one)->size(), QSize(1000, 640), 3000);
+    // These files are gone: every tab says so, and none holds up the next.
+    for (int index = 0; index < 3; ++index) {
+        const auto* document = tabsOf(three)->documentAt(index);
+        QTRY_VERIFY_WITH_TIMEOUT(!document->sessionWaiting() && !document->errorMessage().isEmpty(), 3000);
+        QCOMPARE(document->upAxis(), QStringLiteral("Y"));
+    }
+    qobject_cast<QQuickWindow*>(second)->close();
+}
+
+void QmlSmokeTest::the3dViewFillsItsPanelToTheRoundedEdge()
+{
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData(R"(
+        import QtQuick
+        import "inspect"
+        Window {
+            id: root
+            width: 200; height: 160; visible: true
+            color: theme.surface
+            property QtObject theme: QtObject {
+                property int radius3: 8
+                property color surface: "#00ff00"
+                property color viewport: "#ff0000"
+                property color panelHairline: "#0000ff"
+            }
+            ElevatedPanel {
+                x: 20; y: 20; width: 160; height: 120
+                theme: root.theme
+                wellSurface: true
+                Rectangle { anchors.fill: parent; color: "#ff0000" }
+                ViewportEdge { theme: root.theme }
+            }
+        })", QUrl::fromLocalFile(QFileInfo(QStringLiteral(LOUPE_MAIN_QML_PATH)).absolutePath() + QStringLiteral("/Probe.qml")));
+    std::unique_ptr<QObject> object(component.create());
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* window = qobject_cast<QQuickWindow*>(object.get());
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    const auto picture = window->grabWindow();
+    const auto scale = picture.width() / 200.0;
+    const auto at = [&](const double x, const double y) { return picture.pixelColor(static_cast<int>(x * scale), static_cast<int>(y * scale)); };
+    // No band between view and edge: the hairline, then the view.
+    for (const auto point : {QPointF(22.5, 80.5), QPointF(177.5, 80.5), QPointF(100.5, 22.5), QPointF(100.5, 137.5)})
+        QCOMPARE(at(point.x(), point.y()), QColor(Qt::red));
+    QCOMPARE(at(20.5, 80.5), QColor(Qt::blue));
+    // Nothing of its square corners outside the curve, nor of the cover beyond the panel.
+    for (const auto point : {QPointF(20.5, 20.5), QPointF(179.5, 20.5), QPointF(20.5, 139.5), QPointF(179.5, 139.5), QPointF(18.5, 80.5)})
+        QCOMPARE(at(point.x(), point.y()), QColor(Qt::green));
+}
+
 void QmlSmokeTest::exportPickerCheckboxUpdatesDraft()
 {
     loupe::app::exporting::ExportWorkspaceController draft;
@@ -601,15 +733,46 @@ void QmlSmokeTest::sectionViewActivatesWithRenderedMesh()
     // View normal to section looks at the cut: from the side the section takes away, which
     // is against the normal while the positive side is kept.
     const auto normal = section->effectiveNormal();
-    QVERIFY(QMetaObject::invokeMethod(viewport, "alignToSection", Q_ARG(QVariant, false)));
+    QVERIFY(QMetaObject::invokeMethod(viewport, "alignToSection"));
     auto direction = viewport->property("viewDirection").value<QVector3D>();
     QVERIFY2((direction + normal).length() < 1e-3F,
              qPrintable(QStringLiteral("%1 %2 %3").arg(direction.x()).arg(direction.y()).arg(direction.z())));
-    // The opposite side keeps the other half and looks at its cut.
-    QVERIFY(QMetaObject::invokeMethod(viewport, "alignToSection", Q_ARG(QVariant, true)));
+    // Flipped while looking square at the cut: the other half is kept, and its cut is seen.
+    QVERIFY(QMetaObject::invokeMethod(viewport, "flipSection"));
     QVERIFY(section->flipped());
     direction = viewport->property("viewDirection").value<QVector3D>();
     QVERIFY((direction - normal).length() < 1e-3F);
+
+    // The handle is centred on the parts still shown (#56). A second cube, 20 along X and Y.
+    const QByteArray farCube = QByteArrayLiteral(
+        "{\"vertices\":[19,19,-1,21,19,-1,21,21,-1,19,21,-1,19,19,1,21,19,1,21,21,1,19,21,1],"
+        "\"indices\":[0,2,1,0,3,2,4,5,6,4,6,7,0,1,5,0,5,4,1,2,6,1,6,5,2,3,7,2,7,6,3,0,4,3,4,7]}");
+    QVERIFY(QMetaObject::invokeMethod(&controller, "meshReady",
+                                      Q_ARG(QString, QStringLiteral("far")),
+                                      Q_ARG(QString, QStringLiteral("farSegment")),
+                                      Q_ARG(QString, QStringLiteral("#67d5c0")),
+                                      Q_ARG(QByteArray, farCube)));
+    const auto anchor = [&] { return viewport->property("sectionAnchor").value<QVector3D>(); };
+    const auto shown = [&] { return viewport->property("sectionCenter").value<QVector3D>(); };
+    QTRY_VERIFY_WITH_TIMEOUT((shown() - QVector3D(10, 10, 0)).length() < 1e-3F, 3000);
+    const auto axis = section->effectiveNormal();
+    const auto cut = section->effectiveOffset();
+    // Hiding a part slides the handle within the cut, and leaves the cut alone.
+    auto* visibility = controller.findChild<loupe::app::models::VisibilityModel*>();
+    QVERIFY(visibility != nullptr);
+    visibility->setNodes({QStringLiteral("node"), QStringLiteral("far")});
+    visibility->hide(QStringLiteral("node"));
+    QTRY_VERIFY_WITH_TIMEOUT((shown() - QVector3D(20, 20, 0)).length() < 1e-3F, 3000);
+    QCOMPARE(section->effectiveOffset(), cut);
+    QVERIFY(std::abs(QVector3D::dotProduct(anchor(), axis) - static_cast<float>(cut)) < 1e-3F);
+    // Turned on again, the cut goes through what is shown.
+    section->setEnabled(false);
+    section->setAxisName(QStringLiteral("X"));
+    section->setEnabled(true);
+    QTRY_VERIFY_WITH_TIMEOUT((anchor() - QVector3D(20, 20, 0)).length() < 1e-3F, 3000);
+    controller.showAllNodes();
+    QTRY_VERIFY_WITH_TIMEOUT((shown() - QVector3D(10, 10, 0)).length() < 1e-3F, 3000);
+    QVERIFY(std::abs(anchor().x() - 20.0F) < 1e-3F);
 }
 
 void QmlSmokeTest::viewportDrawsAFacingFaceInItsPickedColour()
@@ -1025,6 +1188,37 @@ void QmlSmokeTest::explodedViewHandlesMoveAndTurnTheSelection()
              qPrintable(QStringLiteral("%1 %2 %3").arg(pivotAt.x()).arg(pivotAt.y()).arg(pivotAt.z())));
     explode.translateBy({QStringLiteral("b")}, {0, 0, 7});
     QTRY_VERIFY_WITH_TIMEOUT((viewport->property("handleCentre").value<QVector3D>() - (pivotAt + QVector3D(0, 0, 7))).length() < 1e-2F, 3000);
+    // Typed in the panel, a turn is about the picked point too: it stays put, the plate goes round.
+    {
+        QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+        std::unique_ptr<QObject> panelTheme(themeComponent.create());
+        QQmlComponent panelComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_INSPECT_QML_DIR) + QStringLiteral("/ExplodePanel.qml")));
+        std::unique_ptr<QObject> panel(panelComponent.createWithInitialProperties({
+            {QStringLiteral("theme"), QVariant::fromValue(panelTheme.get())},
+            {QStringLiteral("taskController"), QVariant::fromValue(controller.explodeControllerObject())},
+            {QStringLiteral("documentController"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+            {QStringLiteral("viewport"), QVariant::fromValue(viewport)}}));
+        QVERIFY2(panel != nullptr, qPrintable(panelComponent.errorString()));
+        auto* panelItem = qobject_cast<QQuickItem*>(panel.get());
+        const auto pivotNow = viewport->property("handleCentre").value<QVector3D>();
+        const auto centreBefore = explode.movedCentre({QStringLiteral("b")});
+        const auto anglesBefore = explode.anglesOf(QStringLiteral("b"));
+        auto* turnZ = findItemByObjectName(panelItem, QStringLiteral("explodeTurnByField2"));
+        QVERIFY(turnZ != nullptr);
+        turnZ->setProperty("text", QStringLiteral("90"));
+        auto* turnButton = findItemByObjectName(panelItem, QStringLiteral("explodeTurnByButton"));
+        QVERIFY(turnButton != nullptr);
+        QVERIFY(QMetaObject::invokeMethod(turnButton, "clicked"));
+        const auto arm = centreBefore - pivotNow;
+        QVERIFY(arm.length() > 1.0F);
+        QVERIFY((explode.movedCentre({QStringLiteral("b")}) - (pivotNow + QVector3D(-arm.y(), arm.x(), arm.z()))).length() < 1e-2F);
+        QTRY_VERIFY_WITH_TIMEOUT((viewport->property("handleCentre").value<QVector3D>() - pivotNow).length() < 1e-2F, 3000);
+        auto* angleZ = findItemByObjectName(panelItem, QStringLiteral("explodeAngleField2"));
+        angleZ->setProperty("text", QString::number(anglesBefore.z()));
+        QVERIFY(QMetaObject::invokeMethod(angleZ, "editingFinished"));
+        QVERIFY((explode.movedCentre({QStringLiteral("b")}) - centreBefore).length() < 1e-2F);
+        QTRY_VERIFY_WITH_TIMEOUT((viewport->property("handleCentre").value<QVector3D>() - pivotNow).length() < 1e-2F, 3000);
+    }
     // Lined up with the picked face: the plate faces +Z, so the handle's Z is the face normal.
     viewport->setProperty("handleAlignToFace", true);
     const auto frame = viewport->property("handleFrame").value<QQuaternion>();
@@ -1949,6 +2143,7 @@ void QmlSmokeTest::inspectionTaskPanelsLoad()
         QStringLiteral("SectionPanel.qml"),
         QStringLiteral("CapturePanel.qml"),
         QStringLiteral("ViewsPanel.qml"),
+        QStringLiteral("DatumPanel.qml"),
         QStringLiteral("OpenHistoryDialog.qml"),
     };
 
@@ -1958,6 +2153,193 @@ void QmlSmokeTest::inspectionTaskPanelsLoad()
         std::unique_ptr<QObject> object(component.create());
         QVERIFY2(object != nullptr, qPrintable(component.errorString()));
     }
+}
+
+// Everything in `item` that runs past the edge it is laid out in, or whose words do not fit.
+// Where it is shown or hidden is left out: a panel's rows show in many combinations, and a
+// row too wide in one of them pushes the whole panel wide, so all are laid out at once. A
+// panel's title decides for itself: its count gives way when there is no room.
+void showEveryRow(QQuickItem* item)
+{
+    for (auto* child : item->childItems()) {
+        if (item->inherits("QQuickLayout") && !QByteArray(item->metaObject()->className()).startsWith("PanelTitle")
+            && !child->isVisible() && child->implicitWidth() > 0)
+            child->setVisible(true);
+        showEveryRow(child);
+    }
+}
+
+void findCutOff(QQuickItem* item, QQuickItem* panel, QStringList& found)
+{
+    for (auto* child : item->childItems()) {
+        if (!child->isVisible() || child->width() <= 0) continue;
+        const auto describe = [&](const char* what, const double by) {
+            auto words = child->property("text").toString();
+            if (words.isEmpty() && !child->childItems().isEmpty()) {
+                QStringList inside;
+                for (auto* nested : child->childItems()) inside << nested->property("text").toString();
+                words = inside.join(QLatin1Char('|'));
+            }
+            found << QStringLiteral("%1 %2 \"%3\" %4 by %5").arg(QString::fromLatin1(child->metaObject()->className()).section(QLatin1Char('_'), 0, 0),
+                                                                 child->objectName(), words.left(70), QString::fromLatin1(what)).arg(by, 0, 'f', 1);
+        };
+        if (item->inherits("QQuickLayout")) {
+            if (const auto over = child->x() + child->width() - item->width(); over > 0.5) describe("is wider than its row", over);
+        }
+        if (child->inherits("QQuickText")) {
+            const auto edge = child->mapToItem(panel, QPointF(0, 0)).x();
+            const auto over = edge + std::max(child->width(), 0.0) - panel->width();
+            if (over > 0.5) describe("runs past the panel", over);
+            const auto needed = child->property("contentWidth").toDouble() + child->property("leftPadding").toDouble() - child->width();
+            if (child->property("truncated").toBool()) describe("is shortened", 0);
+            else if (needed > 0.5) describe("is wider than its place", needed);
+        }
+        if (!child->clip() || child->inherits("QQuickFlickable")) findCutOff(child, panel, found);
+    }
+}
+
+// What is still cut off once `item` is laid out. Rows take their widths as frames are drawn,
+// and a busy machine draws them late: until then a wrapping label measures as one long line.
+QStringList cutOffOnceLaidOut(QQuickItem* item, const bool everyRow)
+{
+    QStringList found;
+    QDeadlineTimer deadline(5000);
+    do {
+        if (everyRow) showEveryRow(item);
+        QTest::qWait(60);
+        found.clear();
+        findCutOff(item, item, found);
+    } while (!found.isEmpty() && !deadline.hasExpired());
+    return found;
+}
+
+// Opens each dialog `owner` has in turn, adding what is cut off in it; how many there were.
+int openEveryDialog(QObject* owner, QQuickWindow* window, QStringList& found)
+{
+    int opened = 0;
+    for (auto* popup : owner->findChildren<QObject*>()) {
+        if (!popup->inherits("QQuickPopup") || popup->inherits("QQuickToolTip") || popup->inherits("QQuickMenu")) continue;
+        auto* content = popup->property("contentItem").value<QQuickItem*>();
+        if (!content || content->inherits("QQuickListView")) continue;
+        if (!QMetaObject::invokeMethod(popup, "open")) continue;
+        QTest::qWait(40);
+        if (content->width() > 0) {
+            ++opened;
+            auto here = cutOffOnceLaidOut(content, false);
+            if (qEnvironmentVariableIsSet("LOUPE_PANEL_SHOTS"))
+                window->grabWindow().save(QStringLiteral("%1/dialog%2.png").arg(qEnvironmentVariable("LOUPE_PANEL_SHOTS")).arg(opened));
+            const auto tall = popup->property("height").toDouble();
+            if (tall > window->height()) here << QStringLiteral("is %1 tall in a window of %2").arg(tall).arg(window->height());
+            if (!here.isEmpty())
+                found << QString::fromLatin1(popup->metaObject()->className()) + QLatin1Char(' ') + popup->objectName() + QStringLiteral(": ") + here.join(QStringLiteral("\n  "));
+        }
+        QMetaObject::invokeMethod(popup, "close");
+        QTest::qWait(10);
+    }
+    return opened;
+}
+
+void QmlSmokeTest::nothingInAPanelIsCutOffAtItsEdge_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<double>("width"); // 0: its own; the narrowest its divider goes otherwise
+    for (const auto* file : {"MeasurementPanel", "SectionPanel", "CapturePanel", "ViewsPanel", "DatumPanel", "ExplodePanel"})
+        QTest::newRow(file) << QStringLiteral("inspect/%1.qml").arg(QString::fromLatin1(file)) << 0.0;
+    QTest::newRow("ContextPanel") << QStringLiteral("inspect/ContextPanel.qml") << 260.0;
+    QTest::newRow("ExportSettings") << QStringLiteral("export/ExportSettings.qml") << 260.0;
+    QTest::newRow("ExportBucket") << QStringLiteral("export/ExportBucket.qml") << 260.0;
+    QTest::newRow("DrawingSetupPanel") << QStringLiteral("drawing/DrawingSetupPanel.qml") << 260.0;
+    QTest::newRow("DrawingOutputPanel") << QStringLiteral("drawing/DrawingOutputPanel.qml") << 260.0;
+    QTest::newRow("DrawingQueue") << QStringLiteral("drawing/DrawingQueue.qml") << 260.0;
+    QTest::newRow("ExportComponentPicker") << QStringLiteral("export/ExportComponentPicker.qml") << 180.0;
+    QTest::newRow("DrawingComponentPicker") << QStringLiteral("drawing/DrawingComponentPicker.qml") << 180.0;
+}
+
+void QmlSmokeTest::nothingInAPanelIsCutOffAtItsEdge()
+{
+    QFETCH(QString, file);
+    QFETCH(double, width);
+    // Each platform's own font is a different width, and only one is here: letters are set
+    // wider apart, past the widest of them, so that a fit here is a fit on every one.
+    const auto usual = QGuiApplication::font();
+    const auto restore = qScopeGuard([&] { QGuiApplication::setFont(usual); });
+    auto wide = usual;
+    wide.setLetterSpacing(QFont::PercentageSpacing, 108);
+    QGuiApplication::setFont(wide);
+
+    loupe::app::ApplicationController controller;
+    controller.explodeController().setHierarchy({{QStringLiteral("root"), QString{}}, {QStringLiteral("left"), QStringLiteral("root")},
+                                                 {QStringLiteral("right"), QStringLiteral("root")}});
+    controller.explodeController().includePartBounds(QStringLiteral("left"), {-11, -1, -1}, {-9, 1, 1});
+    controller.explodeController().includePartBounds(QStringLiteral("right"), {9, -1, -1}, {11, 1, 1});
+    controller.selectNode(QStringLiteral("left"), false);
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QLatin1Char('/') + file));
+    QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+    std::unique_ptr<QObject> object(component.beginCreate(engine.rootContext()));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* panel = qobject_cast<QQuickItem*>(object.get());
+    QVERIFY(panel != nullptr);
+    const auto give = [&](const char* name, QObject* value) {
+        if (panel->metaObject()->indexOfProperty(name) >= 0) panel->setProperty(name, QVariant::fromValue(value));
+    };
+    give("theme", theme.get());
+    give("controller", &controller);
+    give("documentController", &controller);
+    give("viewResolver", &controller);
+    give("draft", file.startsWith(QStringLiteral("drawing")) ? controller.drawingWorkspaceController() : controller.exportWorkspaceController());
+    give("taskController", file.contains(QStringLiteral("Measurement")) ? controller.measurementController()
+                         : file.contains(QStringLiteral("Section"))     ? controller.sectionController()
+                         : file.contains(QStringLiteral("Capture"))     ? controller.captureController()
+                                                                        : controller.explodeControllerObject());
+    component.completeCreate();
+    QQuickWindow window;
+    window.resize(700, 1400);
+    panel->setParentItem(window.contentItem());
+    panel->setWidth(width > 0 ? width : panel->implicitWidth());
+    if (panel->height() <= 0) panel->setHeight(900);
+    window.show();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    showEveryRow(panel);
+    QTest::qWait(60);
+    auto found = cutOffOnceLaidOut(panel, true);
+    if (qEnvironmentVariableIsSet("LOUPE_PANEL_SHOTS"))
+        window.grabWindow().save(qEnvironmentVariable("LOUPE_PANEL_SHOTS") + QLatin1Char('/') + QString::fromLatin1(QTest::currentDataTag()) + QStringLiteral(".png"));
+    QVERIFY2(found.isEmpty(), qPrintable(found.join(QLatin1Char('\n'))));
+
+    // The properties, in a window too short for all of them, scroll to the last.
+    if (auto* scroller = panel->findChild<QQuickItem*>(QStringLiteral("propertiesScroller"))) {
+        panel->setHeight(400);
+        QTRY_VERIFY(scroller->height() < 400);
+        QVERIFY(scroller->property("interactive").toBool());
+        QVERIFY(scroller->property("contentHeight").toDouble() > 700);
+        window.resize(960, 640);
+        QVERIFY(openEveryDialog(panel, &window, found) >= 4);
+        QVERIFY2(found.isEmpty(), qPrintable(found.join(QLatin1Char('\n'))));
+    }
+}
+
+void QmlSmokeTest::dialogsShowAllOfTheirContent()
+{
+    const auto usual = QGuiApplication::font();
+    const auto restore = qScopeGuard([&] { QGuiApplication::setFont(usual); });
+    auto wide = usual;
+    wide.setLetterSpacing(QFont::PercentageSpacing, 108);
+    QGuiApplication::setFont(wide);
+    QQmlEngine engine;
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_MAIN_QML_PATH)));
+    std::unique_ptr<QObject> object(component.create());
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* window = qobject_cast<QQuickWindow*>(object.get());
+    QVERIFY(window != nullptr);
+    window->resize(960, 640);
+    QTRY_VERIFY_WITH_TIMEOUT(window->isExposed(), 3000);
+    QStringList found;
+    const auto opened = openEveryDialog(object.get(), window, found);
+    QVERIFY(opened >= 5);
+    QVERIFY2(found.isEmpty(), qPrintable(found.join(QLatin1Char('\n'))));
 }
 
 void QmlSmokeTest::drawingWorkspaceQueuesOnePartAtSeveralViews()
@@ -2079,6 +2461,524 @@ void capturingMessageHandler(QtMsgType type, const QMessageLogContext& context, 
 }
 
 } // namespace
+
+void QmlSmokeTest::inspectTreeStaysWithinItsRowsWhenTheyShrink()
+{
+    loupe::app::ApplicationController controller;
+    auto* treeModel = qobject_cast<loupe::app::models::AssemblyTreeModel*>(
+        controller.property("assemblyTree").value<QObject*>());
+    QVERIFY(treeModel != nullptr);
+    // Two sub-assemblies of 60 parts, far more than fit.
+    std::vector<loupe::app::models::AssemblyTreeModel::SnapshotNode> nodes{{QStringLiteral("root"), {}, QStringLiteral("assembly"), QStringLiteral("Housing"), 1}};
+    for (const auto& sub : {QStringLiteral("s1"), QStringLiteral("s2")}) {
+        nodes.push_back({sub, QStringLiteral("root"), QStringLiteral("assembly"), sub, 1});
+        for (int part = 0; part < 60; ++part) {
+            const auto id = sub + QStringLiteral("p%1").arg(part);
+            nodes.push_back({id, sub, QStringLiteral("part"), id, 1});
+        }
+    }
+    treeModel->replaceSnapshot(nodes);
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QVERIFY(theme != nullptr);
+    QQmlComponent workspaceComponent(&engine, QUrl::fromLocalFile(
+        QStringLiteral(LOUPE_INSPECT_QML_DIR) + QStringLiteral("/InspectWorkspace.qml")));
+    QVERIFY2(workspaceComponent.isReady(), qPrintable(workspaceComponent.errorString()));
+    std::unique_ptr<QObject> workspaceObject(workspaceComponent.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())},
+        {QStringLiteral("width"), 900},
+        {QStringLiteral("height"), 600},
+    }));
+    QVERIFY2(workspaceObject != nullptr, qPrintable(workspaceComponent.errorString()));
+    auto* workspace = qobject_cast<QQuickItem*>(workspaceObject.get());
+    QQuickWindow window;
+    window.resize(900, 600);
+    workspace->setParentItem(window.contentItem());
+    window.show();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    auto* tree = findItemByObjectName(window.contentItem(), QStringLiteral("assemblyTree"));
+    QVERIFY(tree != nullptr);
+    const auto number = [&](const char* name) { return tree->property(name).toReal(); };
+    const auto scrollToEnd = [&] {
+        QMetaObject::invokeMethod(tree, "expandRecursively");
+        QTRY_COMPARE_WITH_TIMEOUT(tree->property("rows").toInt(), 123, 3000);
+        QTest::qWait(50);
+        tree->setProperty("contentY", number("originY") + number("contentHeight") - tree->height());
+        QTest::qWait(50);
+        QVERIFY(number("contentY") > number("originY") + 1000);
+    };
+
+    scrollToEnd();
+    QVERIFY(QMetaObject::invokeMethod(tree, "collapseToTopLevel"));
+    QTRY_COMPARE_WITH_TIMEOUT(tree->property("rows").toInt(), 3, 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(std::abs(number("contentY") - number("originY")) < 0.5, 3000);
+
+    // One node collapsed by its chevron: back only as far as the last row.
+    scrollToEnd();
+    QVERIFY(QMetaObject::invokeMethod(tree, "collapse", Q_ARG(int, 62)));
+    QTRY_COMPARE_WITH_TIMEOUT(tree->property("rows").toInt(), 63, 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(std::abs(number("contentY") - (number("originY") + number("contentHeight") - tree->height())) < 1.0, 3000);
+    QVERIFY(number("contentY") > number("originY") + 100);
+}
+
+void QmlSmokeTest::inspectTreeRenamesAndDragsRows()
+{
+    loupe::app::ApplicationController controller;
+    auto& editor = controller.assemblyEditor();
+    // Kinds as in domain::NodeKind: 0 the top, 1 a definition, 2 a component, 3 a sub-assembly.
+    const auto node = [](const char* id, const char* parent, int kind, const char* name, const char* role, const char* definition) {
+        return QJsonObject{{QStringLiteral("id"), QLatin1String(id)}, {QStringLiteral("parentId"), QLatin1String(parent)},
+                           {QStringLiteral("kind"), kind}, {QStringLiteral("name"), QLatin1String(name)},
+                           {QStringLiteral("componentPath"), QLatin1String(role)},
+                           {QStringLiteral("definitionId"), kind == static_cast<int>(loupe::domain::NodeKind::Occurrence) ? QLatin1String(definition) : QLatin1String()},
+                           {QStringLiteral("assemblyDefinition"), kind == static_cast<int>(loupe::domain::NodeKind::Occurrence) ? QLatin1String() : QLatin1String(definition)}};
+    };
+    using Kind = loupe::domain::NodeKind;
+    const QJsonArray nodes{node("root", "", static_cast<int>(Kind::Root), "Machine", "r", "R"),
+                           node("p1", "root", static_cast<int>(Kind::Occurrence), "Plate", "r1", "P"),
+                           node("p2", "root", static_cast<int>(Kind::Occurrence), "Screw", "r2", "S"),
+                           node("sub", "root", static_cast<int>(Kind::Subassembly), "Carriage", "r3", "C"),
+                           node("p3", "sub", static_cast<int>(Kind::Occurrence), "Screw", "c1", "S"),
+                           node("p4", "sub", static_cast<int>(Kind::Occurrence), "Rail", "c2", "L")};
+    editor.open(QJsonDocument(QJsonObject{{QStringLiteral("nodes"), nodes}}).toJson(), {});
+    emit editor.treeChanged();
+
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QVERIFY(theme != nullptr);
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_INSPECT_QML_DIR) + QStringLiteral("/InspectWorkspace.qml")));
+    QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())},
+        {QStringLiteral("width"), 900},
+        {QStringLiteral("height"), 600},
+    }));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* workspace = qobject_cast<QQuickItem*>(object.get());
+    QQuickWindow window;
+    window.resize(900, 600);
+    workspace->setParentItem(window.contentItem());
+    window.show();
+    window.requestActivate();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isActive(), 3000);
+    const auto row = [&](const QString& id) { return findItemByObjectName(window.contentItem(), QStringLiteral("treeRow-") + id); };
+    const auto at = [&](const QString& id, double down) {
+        auto* item = row(id);
+        return item ? item->mapToScene(QPointF(item->width() * 0.3, item->height() * down)).toPoint() : QPoint(-1, -1);
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(row(QStringLiteral("p4")) != nullptr, 3000);
+    QTest::qWait(100);
+
+    // Double-click: the part's name, in the row; both screws are renamed, and it says so.
+    QTest::mouseDClick(&window, Qt::LeftButton, Qt::NoModifier, at(QStringLiteral("p2"), 0.5));
+    const auto field = [&] { return findItemByObjectName(window.contentItem(), QStringLiteral("treeRenameField")); };
+    QTRY_VERIFY_WITH_TIMEOUT(field() != nullptr && field()->hasActiveFocus(), 3000);
+    QCOMPARE(field()->property("text").toString(), QStringLiteral("Screw"));
+    QVERIFY(findItemByObjectName(window.contentItem(), QStringLiteral("renameScopeLabel"))->property("text").toString().contains(QStringLiteral("all 2")));
+    for (const auto key : {Qt::Key_M, Qt::Key_3}) QTest::keyClick(&window, key);
+    QTest::keyClick(&window, Qt::Key_Return);
+    QTRY_COMPARE_WITH_TIMEOUT(editor.displayName(QStringLiteral("p3")), QStringLiteral("m3"), 3000);
+    QCOMPARE(row(QStringLiteral("p2"))->property("name").toString(), QStringLiteral("m3"));
+    QTRY_VERIFY(field() == nullptr);
+
+    // F2, then Esc: as it was. An empty name is not taken.
+    controller.selectNode(QStringLiteral("p1"), false);
+    QTest::keyClick(&window, Qt::Key_F2);
+    QTRY_VERIFY_WITH_TIMEOUT(field() != nullptr && field()->hasActiveFocus(), 3000);
+    QTest::keyClick(&window, Qt::Key_X);
+    QTest::keyClick(&window, Qt::Key_Escape);
+    QTRY_VERIFY(field() == nullptr);
+    QCOMPARE(editor.displayName(QStringLiteral("p1")), QStringLiteral("Plate"));
+
+    const auto drag = [&](const QString& from, const QString& to, double down, const QString& side, int sideways = 0) {
+        const auto start = at(from, 0.5);
+        QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, start);
+        const auto end = at(to, down) + QPoint(sideways, 0);
+        for (int step = 1; step <= 8; ++step) {
+            QTest::mouseMove(&window, start + (end - start) * step / 8);
+            QTest::qWait(15);
+        }
+        const auto target = object->property("dropTarget").value<QJSValue>().toVariant().toMap();
+        const auto shown = target.value(QStringLiteral("side")).toString();
+        QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, end);
+        QTest::qWait(80);
+        if (shown != side) qWarning() << from << to << "showed" << shown << "expected" << side;
+        return shown == side;
+    };
+    // The rows on screen, top to bottom, are the tree's.
+    const auto rowsMatch = [&] {
+        QStringList expected;
+        const std::function<void(const QString&)> visit = [&](const QString& id) {
+            for (const auto& child : editor.edits().childrenOf(id)) { expected.append(child); visit(child); }
+        };
+        visit(QString{});
+        auto* view = findItemByObjectName(window.contentItem(), QStringLiteral("assemblyTree"));
+        for (int index = 0; index < expected.size(); ++index) {
+            auto* item = row(expected.at(index));
+            const auto held = view->property("model").value<QAbstractItemModel*>();
+            if (!item || !held || std::abs(item->y() - index * item->height()) > 0.5) {
+                qWarning() << "row" << index << "should be" << expected.at(index) << (item ? item->y() : -1.0);
+                return false;
+            }
+        }
+        return view->property("rows").toInt() == expected.size();
+    };
+    const auto children = [&](const char* id) { return editor.edits().childrenOf(QLatin1String(id)).join(QLatin1Char(',')); };
+    // Onto the sub-assembly's middle: into it. The two selected rows go together.
+    controller.selectNodes({QStringLiteral("p1"), QStringLiteral("p2")}, QStringLiteral("p1"), false);
+    QTest::qWait(50);
+    QVERIFY(drag(QStringLiteral("p1"), QStringLiteral("sub"), 0.5, QStringLiteral("into")));
+    QCOMPARE(children("root"), QStringLiteral("sub"));
+    QCOMPARE(children("sub"), QStringLiteral("p3,p4,p1,p2"));
+    QTRY_VERIFY_WITH_TIMEOUT(rowsMatch(), 1000);
+    // Between rows: a new order.
+    controller.selectNode(QStringLiteral("p2"), false);
+    QTest::qWait(50);
+    QVERIFY(drag(QStringLiteral("p2"), QStringLiteral("p3"), 0.2, QStringLiteral("before")));
+    QCOMPARE(children("sub"), QStringLiteral("p2,p3,p4,p1"));
+    // A sub-assembly cannot go into itself: nothing is offered, nothing moves.
+    QVERIFY(drag(QStringLiteral("sub"), QStringLiteral("p4"), 0.8, QString{}));
+    QCOMPARE(children("sub"), QStringLiteral("p2,p3,p4,p1"));
+    QVERIFY(findItemByObjectName(window.contentItem(), QStringLiteral("treeEditedRow"))->isVisible());
+    // The datum is asked for from the View menu, not the toolbar.
+    QVERIFY(findItemByObjectName(window.contentItem(), QStringLiteral("dock-measure")) != nullptr);
+    QVERIFY(findItemByObjectName(window.contentItem(), QStringLiteral("dock-datum")) == nullptr);
+    controller.requestDatum();
+    QCOMPARE(object->property("activeTask").toString(), QStringLiteral("datum"));
+    QVERIFY(object->property("taskPanelVisible").toBool());
+    controller.requestDatum();
+    QVERIFY(!object->property("taskPanelVisible").toBool());
+
+    // A closed branch stays closed when the tree changes.
+    auto* tree = findItemByObjectName(window.contentItem(), QStringLiteral("assemblyTree"));
+    QVERIFY(QMetaObject::invokeMethod(tree, "collapse", Q_ARG(int, 1)));
+    QTRY_COMPARE(tree->property("rows").toInt(), 2);
+    QVERIFY(controller.undoEdit());
+    QTest::qWait(80);
+    QCOMPARE(tree->property("rows").toInt(), 2);
+
+    // Grouped, and at once ready to be named.
+    controller.selectNodes({QStringLiteral("p3"), QStringLiteral("p4")}, QStringLiteral("p3"), false);
+    QVERIFY(QMetaObject::invokeMethod(object.get(), "groupSelected"));
+    QTRY_VERIFY_WITH_TIMEOUT(field() != nullptr && field()->hasActiveFocus(), 3000);
+    QCOMPARE(field()->property("text").toString(), QStringLiteral("New sub-assembly"));
+    QTest::keyClick(&window, Qt::Key_R);
+    QTest::keyClick(&window, Qt::Key_Return);
+    const auto group = editor.edits().childrenOf(QStringLiteral("sub")).constFirst();
+    QTRY_COMPARE_WITH_TIMEOUT(editor.displayName(group), QStringLiteral("r"), 3000);
+    QCOMPARE(editor.edits().childrenOf(group).join(QLatin1Char(',')), QStringLiteral("p3,p4"));
+
+    // The gap at the end of a sub-assembly belongs to several levels: sideways picks one.
+    // root > sub > (group > p3, p4), p1, p2 to begin with.
+    QCOMPARE(children("sub"), group + QStringLiteral(",p1,p2"));
+    QTRY_VERIFY_WITH_TIMEOUT(rowsMatch(), 1000);
+    const auto alone = [&](const char* id) { controller.selectNode(QLatin1String(id), false); QTest::qWait(50); };
+    alone("p2");
+    QVERIFY(drag(QStringLiteral("p2"), QStringLiteral("p2"), 0.9, QStringLiteral("after"), -20));
+    QCOMPARE(children("root"), QStringLiteral("sub,p2"));
+    QCOMPARE(children("sub"), group + QStringLiteral(",p1"));
+    QTRY_VERIFY_WITH_TIMEOUT(rowsMatch(), 1000);
+    QVERIFY(drag(QStringLiteral("p2"), QStringLiteral("p1"), 0.9, QStringLiteral("after"), 20));
+    QCOMPARE(children("sub"), group + QStringLiteral(",p1,p2"));
+    QTRY_VERIFY_WITH_TIMEOUT(rowsMatch(), 1000);
+    // Straight down, a row keeps its level: after the group, not in it.
+    QVERIFY(drag(QStringLiteral("p2"), QStringLiteral("p4"), 0.9, QStringLiteral("after")));
+    QCOMPARE(children("sub"), group + QStringLiteral(",p2,p1"));
+    QTRY_VERIFY_WITH_TIMEOUT(rowsMatch(), 1000);
+    QVERIFY(drag(QStringLiteral("p1"), QStringLiteral("p4"), 0.9, QStringLiteral("after"), 24));
+    QCOMPARE(editor.edits().childrenOf(group).join(QLatin1Char(',')), QStringLiteral("p3,p4,p1"));
+
+    // While dragging: the line at its level, what it goes into outlined, and words for it.
+    alone("p2");
+    const auto from = at(QStringLiteral("p2"), 0.5);
+    const auto to = at(QStringLiteral("p3"), 0.9);
+    QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, from);
+    for (int step = 1; step <= 8; ++step) {
+        QTest::mouseMove(&window, from + (to - from) * step / 8);
+        QTest::qWait(15);
+    }
+    auto* line = findItemByObjectName(window.contentItem(), QStringLiteral("treeDropLine"));
+    QVERIFY(line && line->isVisible());
+    QCOMPARE(line->property("level").toInt(), 3);
+    QCOMPARE(findItemByObjectName(window.contentItem(), QStringLiteral("treeDropText"))->property("text").toString(), QStringLiteral("Into r"));
+    QVERIFY(findItemByObjectName(row(group), QStringLiteral("treeReceivingRow")) != nullptr);
+    // Esc: nothing moves, though the button is let go over a place to drop.
+    const auto before = children("sub");
+    QTest::keyClick(&window, Qt::Key_Escape);
+    QVERIFY(!line->isVisible());
+    QTest::mouseMove(&window, to + QPoint(2, 0));
+    QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, to);
+    QTest::qWait(50);
+    QCOMPARE(children("sub"), before);
+    // Into a closed one: it opens to show what arrived.
+    QVERIFY(QMetaObject::invokeMethod(tree, "collapse", Q_ARG(int, 2)));
+    QTest::qWait(50);
+    QVERIFY(drag(QStringLiteral("p2"), group, 0.5, QStringLiteral("into")));
+    QCOMPARE(editor.edits().childrenOf(group).join(QLatin1Char(',')), QStringLiteral("p3,p4,p1,p2"));
+    QTRY_VERIFY_WITH_TIMEOUT(row(QStringLiteral("p2")) != nullptr && tree->property("rows").toInt() == 7, 3000);
+}
+
+// One selector for every tool: the model's system or the selected part's, clicked on the model.
+void QmlSmokeTest::theCoordinateSystemIsPickedOnTheModel()
+{
+    loupe::app::ApplicationController controller;
+    auto& editor = controller.assemblyEditor();
+    using Kind = loupe::domain::NodeKind;
+    // The bracket is modelled at its own origin and placed at (30, 0, 0), a quarter turn about Z.
+    const QJsonArray nodes{
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("root")}, {QStringLiteral("parentId"), QString{}}, {QStringLiteral("kind"), static_cast<int>(Kind::Root)},
+                    {QStringLiteral("name"), QStringLiteral("Machine")}},
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("bracket")}, {QStringLiteral("parentId"), QStringLiteral("root")}, {QStringLiteral("kind"), static_cast<int>(Kind::Occurrence)},
+                    {QStringLiteral("name"), QStringLiteral("Bracket")}, {QStringLiteral("definitionId"), QStringLiteral("B")},
+                    {QStringLiteral("placement"), QJsonArray{0, -1, 0, 30, 1, 0, 0, 0, 0, 0, 1, 0}}}};
+    editor.open(QJsonDocument(QJsonObject{{QStringLiteral("nodes"), nodes}}).toJson(), {});
+    emit editor.treeChanged();
+
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_INSPECT_QML_DIR) + QStringLiteral("/StepViewport.qml")));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())}}));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* viewport = qobject_cast<QQuickItem*>(object.get());
+    QQuickWindow window;
+    window.resize(800, 600);
+    viewport->setParentItem(window.contentItem());
+    viewport->setSize(QSizeF(800, 600));
+    window.show();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    const auto box = [&](const char* id, const float x) {
+        QStringList corners;
+        for (const auto& [u, v, w] : {std::tuple{-5, -5, -5}, {5, -5, -5}, {5, 5, -5}, {-5, 5, -5}, {-5, -5, 5}, {5, -5, 5}, {5, 5, 5}, {-5, 5, 5}})
+            corners.append(QStringLiteral("%1,%2,%3").arg(u + x).arg(v).arg(w));
+        const auto mesh = QStringLiteral("{\"vertices\":[%1],\"indices\":[0,2,1,0,3,2,4,5,6,4,6,7,0,1,5,0,5,4,1,2,6,1,6,5,2,3,7,2,7,6,3,0,4,3,4,7]}")
+                              .arg(corners.join(QLatin1Char(',')));
+        QMetaObject::invokeMethod(&controller, "meshReady", Q_ARG(QString, QLatin1String(id)), Q_ARG(QString, QLatin1String(id) + QStringLiteral(":0")),
+                                  Q_ARG(QString, QStringLiteral("#67d5c0")), Q_ARG(QByteArray, mesh.toUtf8()));
+    };
+    box("bracket", 30);
+    box("other", 0);
+    const auto evaluate = [&](const QString& code) { return QQmlExpression(qmlContext(viewport), viewport, code).evaluate(); };
+    evaluate(QStringLiteral("fitCamera()"));
+    QTest::qWait(300);
+    auto* system = findItemByObjectName(viewport, QStringLiteral("coordinateSystem"));
+    QVERIFY(system != nullptr);
+    // Nothing over the model until a tool asks for a plane, an axis or a point.
+    QVERIFY(!system->property("shown").toBool());
+    viewport->setProperty("sectionToolActive", true);
+    QTRY_VERIFY(system->property("shown").toBool());
+    QCOMPARE(system->property("source").toString(), QStringLiteral("model"));
+
+    // Where a plane's square (by the axis square to it) or an arrow is on screen.
+    const auto spot = [&](const QString& offset) {
+        const auto at = evaluate(QStringLiteral("(function() { const s = systemOverlay, f = s.frame; const p = view.mapFrom3DScene(s.anchor.plus((%1).times(s.length)));"
+                                                " return Qt.point(p.x, p.y) })()").arg(offset)).toPointF();
+        return viewport->mapToScene(at).toPoint();
+    };
+    const auto click = [&](const QPoint& at) {
+        QTest::mouseMove(&window, at);
+        QTest::qWait(30);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, at);
+        QTest::qWait(30);
+    };
+    auto* section = qobject_cast<loupe::app::tools::SectionController*>(controller.sectionController());
+    section->setEnabled(true);
+    QTest::mouseMove(&window, spot(QStringLiteral("f.y.plus(f.z).times(0.5)")));
+    QTRY_VERIFY(findItemByObjectName(viewport, QStringLiteral("coordinateSystemHint"))->isVisible());
+    click(spot(QStringLiteral("f.y.plus(f.z).times(0.5)")));
+    QCOMPARE(section->axisName(), QStringLiteral("X"));
+    QVERIFY(!section->usingSelectedPlane());
+    QCOMPARE(viewport->property("systemSectionPlane").toInt(), 0);
+    // A click on the system selects nothing behind it.
+    QVERIFY(controller.selectedNodeIds().isEmpty());
+
+    // The part selected: its own system, where the part is.
+    controller.selectNode(QStringLiteral("bracket"), false);
+    QTRY_COMPARE(system->property("source").toString(), QStringLiteral("part"));
+    QCOMPARE(system->property("name").toString(), QStringLiteral("Bracket"));
+    QVERIFY((system->property("anchor").value<QVector3D>() - QVector3D(30, 0, 0)).length() < 1e-3F);
+    click(spot(QStringLiteral("f.x.times(0.9)")));
+    QVERIFY(section->usingSelectedPlane());
+    // Its X runs along the model's Y.
+    QVERIFY((section->effectiveNormal() - QVector3D(0, 1, 0)).length() < 1e-4F);
+    QCOMPARE(section->planeLabel(), QStringLiteral("Bracket, YZ plane"));
+    QCOMPARE(viewport->property("systemSectionPlane").toInt(), 0);
+    // Picked by hand, the model's; another selection goes back to following it.
+    system->setProperty("choice", QStringLiteral("model"));
+    QCOMPARE(system->property("source").toString(), QStringLiteral("model"));
+    controller.selectNode(QString{}, false);
+    controller.selectNode(QStringLiteral("bracket"), false);
+    QCOMPARE(system->property("source").toString(), QStringLiteral("part"));
+
+    // The same for the datum: an arrow for an axis, the origin for the origin, or all of it.
+    section->setEnabled(false);
+    viewport->setProperty("sectionToolActive", false);
+    viewport->setProperty("datumToolActive", true);
+    evaluate(QStringLiteral("beginDatumPick('datumAxis', 'x', '')"));
+    QTRY_VERIFY(system->property("shown").toBool());
+    click(spot(QStringLiteral("f.x.times(0.9)")));
+    QVERIFY((editor.datumX() - QVector3D(0, 1, 0)).length() < 1e-4F);
+    evaluate(QStringLiteral("beginDatumPick('datumOrigin')"));
+    click(spot(QStringLiteral("f.x.times(0)")));
+    QCOMPARE(editor.datumOrigin(), QVector3D(30, 0, 0));
+    editor.clearDatum();
+    evaluate(QStringLiteral("matchDatumToSystem()"));
+    QCOMPARE(editor.datumOrigin(), QVector3D(30, 0, 0));
+    QVERIFY((editor.datumX() - QVector3D(0, 1, 0)).length() < 1e-4F);
+    QVERIFY(editor.undo());
+    QVERIFY(!editor.datumSet());
+
+    // And for measuring: from the part's origin to the model's.
+    viewport->setProperty("datumToolActive", false);
+    viewport->setProperty("measurementActive", true);
+    QVERIFY(!system->property("shown").toBool());
+    viewport->setProperty("measureFromSystem", true);
+    auto* measurement = controller.measurementController();
+    QVERIFY(QMetaObject::invokeMethod(measurement, "setModeName", Q_ARG(QString, QStringLiteral("point"))));
+    QTRY_VERIFY(system->property("shown").toBool());
+    click(spot(QStringLiteral("f.x.times(0)")));
+    system->setProperty("choice", QStringLiteral("model"));
+    click(spot(QStringLiteral("f.x.times(0)")));
+    QVERIFY2(measurement->property("resultText").toString().contains(QStringLiteral("30")), qPrintable(measurement->property("resultText").toString()));
+}
+
+void QmlSmokeTest::theDatumIsPickedOnAFaceAndTyped()
+{
+    loupe::app::ApplicationController controller;
+    auto& editor = controller.assemblyEditor();
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_INSPECT_QML_DIR) + QStringLiteral("/DatumPanel.qml")));
+    QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+    std::unique_ptr<QObject> panel(component.createWithInitialProperties({
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())},
+        {QStringLiteral("taskController"), QVariant::fromValue(static_cast<QObject*>(&editor))},
+        {QStringLiteral("documentController"), QVariant::fromValue(static_cast<QObject*>(&controller))}}));
+    QVERIFY2(panel != nullptr, qPrintable(component.errorString()));
+    auto* panelItem = qobject_cast<QQuickItem*>(panel.get());
+    const auto type = [&](const char* name, const QString& text) {
+        auto* field = findItemByObjectName(panelItem, QLatin1String(name));
+        if (!field) return QStringLiteral("no field");
+        field->setProperty("text", text);
+        QMetaObject::invokeMethod(field, "editingFinished");
+        return field->property("text").toString();
+    };
+    QVERIFY(!editor.datumSet());
+    QCOMPARE(type("datumOriginField1", QStringLiteral("12.5")), QStringLiteral("12.5"));
+    QCOMPARE(editor.datumOrigin(), QVector3D(0, 12.5F, 0));
+    // Not a number: back to what it was.
+    QCOMPARE(type("datumOriginField1", QStringLiteral("abc")), QStringLiteral("12.5"));
+    QCOMPARE(type("datumAngleField2", QStringLiteral("90")), QStringLiteral("90"));
+    QVERIFY(findItemByObjectName(panelItem, QStringLiteral("datumSummary"))->property("text").toString().contains(QStringLiteral("after turning")));
+    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumClear")), "clicked"));
+    QVERIFY(!editor.datumSet());
+    QVERIFY(QMetaObject::invokeMethod(panel.get(), "useMethod", Q_ARG(QVariant, 2)));
+    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumTurn-x-minus")), "clicked"));
+    QCOMPARE(editor.datumZ(), QVector3D(0, 1, 0));
+    // X, then Z reversed about it.
+    QVERIFY(QMetaObject::invokeMethod(panel.get(), "useMethod", Q_ARG(QVariant, 1)));
+    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumPickFirstReverse")), "clicked"));
+    QCOMPARE(editor.datumZ(), QVector3D(0, -1, 0));
+    QCOMPARE(editor.datumX(), QVector3D(1, 0, 0));
+    editor.clearDatum();
+
+    // On the model: the XY plane on a tilted face, then the origin on it.
+    QQmlComponent viewportComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_INSPECT_QML_DIR) + QStringLiteral("/StepViewport.qml")));
+    QVERIFY2(viewportComponent.isReady(), qPrintable(viewportComponent.errorString()));
+    std::unique_ptr<QObject> object(viewportComponent.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())},
+        {QStringLiteral("explodedLayoutEnabled"), true},
+        {QStringLiteral("datumToolActive"), true}}));
+    QVERIFY2(object != nullptr, qPrintable(viewportComponent.errorString()));
+    auto* viewport = qobject_cast<QQuickItem*>(object.get());
+    QQuickWindow window;
+    window.resize(600, 600);
+    viewport->setParentItem(window.contentItem());
+    viewport->setSize(QSizeF(600, 600));
+    window.show();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    loupe::protocol::MeshPayload mesh;
+    mesh.requestId = 1;
+    mesh.nodeId = mesh.definitionId = QStringLiteral("tilted");
+    mesh.segmentKey = QStringLiteral("tilted:0");
+    for (const auto& [u, v] : {std::pair{-10.0F, -10.0F}, {10.0F, -10.0F}, {10.0F, 10.0F}, {-10.0F, 10.0F}}) {
+        mesh.vertices << u << 0.8F * v << 0.6F * v;
+        mesh.normals << 0.0F << -0.6F << 0.8F;
+    }
+    mesh.indices = {0, 1, 2, 0, 2, 3};
+    mesh.topology = {{5, loupe::protocol::TopologyKind::Face, 0, 6, 400.0F, 0.0F}};
+    QVERIFY(QMetaObject::invokeMethod(&controller, "meshReady", Q_ARG(QString, mesh.nodeId), Q_ARG(QString, mesh.segmentKey),
+                                      Q_ARG(QString, QString{}), Q_ARG(QByteArray, loupe::protocol::encodeGeometry(mesh))));
+    QVERIFY(QMetaObject::invokeMethod(viewport, "fitCamera"));
+    QTest::qWait(300);
+    panel->setProperty("viewport", QVariant::fromValue(viewport));
+    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumPickFirst")), "clicked"));
+    QVERIFY(viewport->property("pickingPivot").toBool());
+    QCOMPARE(viewport->property("pivotPickPurpose").toString(), QStringLiteral("datumPlane"));
+    // Hovering shows the datum it would give; nothing is set yet.
+    QTest::mouseMove(&window, QPoint(300, 290));
+    const auto shownZ = [&] { return viewport->property("datumFrame").value<QJSValue>().property(QStringLiteral("z")).toVariant().value<QVector3D>(); };
+    QTRY_VERIFY_WITH_TIMEOUT((shownZ() - QVector3D(0, -0.6F, 0.8F)).length() < 1e-3F, 3000);
+    QVERIFY(!editor.datumSet());
+    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(300, 290));
+    // On to the axis in the plane.
+    QTRY_COMPARE_WITH_TIMEOUT(viewport->property("pivotPickPurpose").toString(), QStringLiteral("datumAxis"), 3000);
+    QCOMPARE(viewport->property("datumPickAxis").toString(), QStringLiteral("x"));
+    QCOMPARE(viewport->property("datumPickKept").toString(), QStringLiteral("z"));
+    // The face again: its normal is Z itself, so it cannot be X.
+    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(310, 290));
+    QVERIFY(viewport->property("pickingPivot").toBool());
+    QVERIFY(QMetaObject::invokeMethod(viewport, "cancelPivotPick"));
+    QVERIFY2((editor.datumZ() - QVector3D(0, -0.6F, 0.8F)).length() < 1e-3F,
+             qPrintable(QStringLiteral("%1 %2 %3").arg(editor.datumZ().x()).arg(editor.datumZ().y()).arg(editor.datumZ().z())));
+    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumPickOrigin")), "clicked"));
+    QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(320, 290));
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.datumOrigin().isNull(), 3000);
+    QVERIFY(QMetaObject::invokeMethod(viewport, "cancelPivotPick"));
+    const auto origin = editor.datumOrigin();
+    QVERIFY(!origin.isNull());
+    QVERIFY(std::abs(QVector3D::dotProduct(origin, QVector3D(0, -0.6F, 0.8F))) < 1e-2F);
+    QVERIFY(controller.selectedNodeIds().isEmpty());
+    // Rotate: the rings turn the datum about its own axes, 90 degrees held as 90, one undo step.
+    QVERIFY(QMetaObject::invokeMethod(panel.get(), "useMethod", Q_ARG(QVariant, 2)));
+    QVERIFY(viewport->property("datumHandlesShown").toBool());
+    const auto evaluate = [&](const QString& code) { return QQmlExpression(qmlContext(viewport), viewport, code).evaluate(); };
+    const auto heldZ = editor.datumZ();
+    const auto heldX = editor.datumX();
+    evaluate(QStringLiteral("beginHandleDrag({kind: 'rotate', axis: 2}, 0, 0); handleDrag.mode = 'tangent'; handleDrag.tangentX = 10; handleDrag.tangentY = 0"));
+    // 10 px is a fifth of a radian: 78 px is 89.4 degrees.
+    evaluate(QStringLiteral("updateHandleDrag(78, 0, false)"));
+    QCOMPARE(editor.datumX(), heldX);
+    evaluate(QStringLiteral("endHandleDrag(true)"));
+    QVERIFY((editor.datumX() - QVector3D::crossProduct(heldZ, heldX)).length() < 1e-4F);
+    QVERIFY((editor.datumZ() - heldZ).length() < 1e-4F);
+    QVERIFY(editor.undo());
+    QCOMPARE(editor.datumX(), heldX);
+    QVERIFY(QMetaObject::invokeMethod(panel.get(), "useMethod", Q_ARG(QVariant, 0)));
+    // An edit of the tree keeps the model on screen; another file takes it away.
+    const auto models = [&] {
+        QQmlExpression count(qmlContext(viewport), viewport, QStringLiteral("Object.keys(modelByNode).length"));
+        return count.evaluate().toInt();
+    };
+    QCOMPARE(models(), 1);
+    emit controller.treeEdited();
+    QCOMPARE(models(), 1);
+    // Closing the panel ends a pick that is still on.
+    QVERIFY(QMetaObject::invokeMethod(findItemByObjectName(panelItem, QStringLiteral("datumPickSecond")), "clicked"));
+    QVERIFY(viewport->property("pickingPivot").toBool());
+    viewport->setProperty("datumToolActive", false);
+    QVERIFY(!viewport->property("pickingPivot").toBool());
+    emit controller.snapshotChanged();
+    QCOMPARE(models(), 0);
+}
 
 void QmlSmokeTest::inspectTreeTakesModifierClicksAndShiftRanges()
 {
@@ -2497,6 +3397,493 @@ void QmlSmokeTest::drawingPreviewZoomKeepsThePointUnderTheCursorFixed()
     QVERIFY(QMetaObject::invokeMethod(preview, "zoomAt", Q_ARG(QVariant, 3.0),
                                       Q_ARG(QVariant, pointX), Q_ARG(QVariant, pointY)));
     QCOMPARE(preview->property("closedPaths").toList(), pathsBefore);
+}
+
+void QmlSmokeTest::aDrawingIsShownFlatAndMeasuredWhereItIsClicked()
+{
+    // three-sheets.dxf: a 200 x 120 plate with a 50 mm hole at 60,60 and a 20 mm one at 150,60.
+    loupe::app::ApplicationController controller;
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/sheet/SheetWorkspace.qml")));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())}}));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* workspace = qobject_cast<QQuickItem*>(object.get());
+    QQuickWindow window;
+    window.resize(1100, 700);
+    workspace->setParentItem(window.contentItem());
+    workspace->setSize({1100, 700});
+    window.show();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+
+    controller.openFile(QUrl::fromLocalFile(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf")));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.sheet().ready(), 5000);
+    auto& sheet = controller.sheet();
+    sheet.setPage(0);
+    sheet.setScale(1);
+    auto* view = workspace->findChild<loupe::app::sheet::SheetView*>(QStringLiteral("sheetView"));
+    QVERIFY(view != nullptr);
+    QTRY_VERIFY_WITH_TIMEOUT(view->drawn(), 5000);
+
+    const auto at = [view](const double x, const double y) { return view->mapToScene(view->toScreen(x, y)).toPoint(); };
+    const auto value = [&sheet] { return sheet.measure().valueText(); };
+    // The line is where a click on it is taken, and only there.
+    const auto edgeDrawn = [&](const double x, const double y) {
+        const auto image = window.grabWindow();
+        const auto ratio = image.devicePixelRatio();
+        const auto p = (QPointF(at(x, y)) * ratio).toPoint();
+        const auto paper = view->property("paper").value<QColor>();
+        int furthest = 0;
+        for (int dx = -2; dx <= 2; ++dx)
+            for (int dy = -2; dy <= 2; ++dy) {
+                const auto c = image.pixelColor(p + QPoint(dx, dy));
+                furthest = std::max({furthest, std::abs(c.red() - paper.red()), std::abs(c.green() - paper.green()), std::abs(c.blue() - paper.blue())});
+            }
+        return furthest > 60;
+    };
+    const QPointF rim(150 + 10 * 0.6, 60 + 10 * 0.8);
+    QTRY_VERIFY_WITH_TIMEOUT(edgeDrawn(rim.x(), rim.y()), 3000);
+    QVERIFY(!edgeDrawn(150, 60));
+
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(rim.x(), rim.y()));
+    QVERIFY2(value().contains(QStringLiteral("20 mm")), qPrintable(value()));
+    auto* tag = findItemByObjectName(workspace, QStringLiteral("sheetTag"));
+    QVERIFY(tag != nullptr && tag->isVisible());
+    // Both holes, the second added to the first: 90 mm between their centres.
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(60 + 25 * 0.6, 60 + 25 * 0.8));
+    QVERIFY2(value().contains(QStringLiteral("90")), qPrintable(value()));
+    QTest::keyClick(&window, Qt::Key_Escape);
+    QVERIFY(value().isEmpty());
+
+    // The wheel zooms at the pointer: what is under it stays there.
+    const auto under = at(150, 60);
+    const auto before = view->zoom();
+    QWheelEvent wheel(under, window.mapToGlobal(QPointF(under)), {}, {0, 240}, Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(&window, &wheel);
+    QVERIFY(view->zoom() > before * 1.3);
+    QVERIFY(QLineF(at(150, 60), under).length() < 2);
+    // The middle button drags the page along.
+    QTest::mousePress(&window, Qt::MiddleButton, {}, under);
+    QTest::mouseMove(&window, under + QPoint(20, 10));
+    QTest::mouseMove(&window, under + QPoint(40, 25));
+    QTest::mouseRelease(&window, Qt::MiddleButton, {}, under + QPoint(40, 25));
+    QVERIFY(QLineF(at(150, 60), under + QPoint(40, 25)).length() < 2);
+    QVERIFY(value().isEmpty());
+    QTest::keyClick(&window, Qt::Key_F);
+    QVERIFY(std::abs(view->zoom() - 1) < 1e-6);
+
+    // A hidden layer is not drawn and not there to click.
+    auto* layers = qobject_cast<loupe::app::sheet::SheetLayers*>(sheet.layersObject());
+    for (int row = 0; row < layers->count(); ++row)
+        if (layers->data(layers->index(row), loupe::app::sheet::SheetLayers::NameRole).toString() == QStringLiteral("HIDDEN_IN_VIEW")) layers->setShown(row, false);
+    QCOMPARE(layers->hiddenCount(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(!edgeDrawn(rim.x(), rim.y()), 3000);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(rim.x(), rim.y()));
+    QVERIFY2(!value().contains(QStringLiteral("20 mm")), qPrintable(value()));
+
+    // Pages, by key and by row.
+    QTest::keyClick(&window, Qt::Key_PageDown);
+    QCOMPARE(sheet.page(), 1);
+    QVERIFY(value().isEmpty());
+    auto* next = findItemByObjectName(workspace, QStringLiteral("nextPage"));
+    QVERIFY(next != nullptr && next->isVisible());
+    QTest::mouseClick(&window, Qt::LeftButton, {}, next->mapToScene(next->boundingRect().center()).toPoint());
+    QCOMPARE(sheet.page(), 2);
+    QTRY_VERIFY_WITH_TIMEOUT(view->drawn(), 3000);
+}
+
+void QmlSmokeTest::aDrawingIsEditedFromItsToolbar()
+{
+    QTemporaryDir cache;
+    loupe::app::ApplicationController controller(QStringLiteral("no-worker"), cache.path());
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/sheet/SheetWorkspace.qml")));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())}}));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* workspace = qobject_cast<QQuickItem*>(object.get());
+    QQuickWindow window;
+    window.resize(1100, 700);
+    workspace->setParentItem(window.contentItem());
+    workspace->setSize({1100, 700});
+    window.show();
+    window.requestActivate();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    controller.openFile(QUrl::fromLocalFile(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf")));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.sheet().ready(), 5000);
+    auto& sheet = controller.sheet();
+    sheet.setPage(0);
+    sheet.setScale(1);
+    auto& edit = sheet.edit();
+    auto* view = workspace->findChild<loupe::app::sheet::SheetView*>(QStringLiteral("sheetView"));
+    QTRY_VERIFY_WITH_TIMEOUT(view->drawn(), 5000);
+    const auto at = [view](const double x, const double y) { return view->mapToScene(view->toScreen(x, y)).toPoint(); };
+    const auto press = [&](const QString& name) {
+        auto* item = findItemByObjectName(workspace, name);
+        if (!item || !item->isVisible() || !item->isEnabled()) return false;
+        QCoreApplication::processEvents();
+        QTest::mouseClick(&window, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
+        QCoreApplication::processEvents();
+        return true;
+    };
+
+    // Looking is the default: nothing is changed until Edit is on.
+    QTest::keyClick(&window, Qt::Key_Delete);
+    QVERIFY(!edit.edited());
+    QVERIFY(press(QStringLiteral("sheetEdit")));
+    QVERIFY(edit.active());
+    // The whole toolbar is inside the drawing's panel.
+    auto* dock = findItemByObjectName(workspace, QStringLiteral("sheetDock"));
+    QTRY_VERIFY_WITH_TIMEOUT(dock->x() >= 0 && dock->x() + dock->width() <= dock->parentItem()->width(), 2000);
+
+    // Text typed where it is clicked; a letter that is a shortcut elsewhere is a letter here.
+    QVERIFY(press(QStringLiteral("sheetTool-text")));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(100, 30));
+    auto* words = findItemByObjectName(workspace, QStringLiteral("sheetWords"));
+    QTRY_VERIFY_WITH_TIMEOUT(words != nullptr && words->isVisible() && words->hasActiveFocus(), 2000);
+    for (const auto key : {Qt::Key_F, Qt::Key_I, Qt::Key_T}) QTest::keyClick(&window, key);
+    QTest::keyClick(&window, Qt::Key_Return);
+    QCOMPARE(edit.notes().size(), std::size_t{1});
+    QCOMPARE(QString::fromStdString(edit.notes().front().text).toLower(), QStringLiteral("fit"));
+
+    // A dimension with two clicks, in red.
+    QVERIFY(press(QStringLiteral("sheetTool-dimension")));
+    edit.set(QStringLiteral("color"), QStringLiteral("#FF3B30"));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(150 + 10 * 0.6, 60 + 10 * 0.8));
+    QTest::mouseMove(&window, at(175, 90));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(180, 95));
+    QCOMPARE(edit.notes().size(), std::size_t{2});
+    const auto redNear = [&](const double x, const double y) {
+        const auto image = window.grabWindow();
+        const auto p = (QPointF(at(x, y)) * image.devicePixelRatio()).toPoint();
+        for (int dx = -3; dx <= 3; ++dx)
+            for (int dy = -3; dy <= 3; ++dy)
+                if (const auto c = image.pixelColor(p + QPoint(dx, dy)); c.red() > 180 && c.green() < 130 && c.blue() < 130) return true;
+        return false;
+    };
+    // On its leader, past the circle.
+    const QPointF middle(150 + (180 - 150) * 0.7, 60 + (95 - 60) * 0.7);
+    QTRY_VERIFY_WITH_TIMEOUT(redNear(middle.x(), middle.y()), 3000);
+
+    // Selected by a click and taken out by a key; undone by the button.
+    QVERIFY(press(QStringLiteral("sheetTool-select")));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(middle.x(), middle.y()));
+    QCOMPARE(edit.selectedCount(), 1);
+    QTest::keyClick(&window, Qt::Key_Delete);
+    QCOMPARE(edit.notes().size(), std::size_t{1});
+    QTRY_VERIFY_WITH_TIMEOUT(!redNear(middle.x(), middle.y()), 3000);
+    QVERIFY(press(QStringLiteral("sheetUndo")));
+    QCOMPARE(edit.notes().size(), std::size_t{2});
+
+    QVERIFY(press(QStringLiteral("sheetDone")));
+    QVERIFY(!edit.active());
+    // What was added stays in the view, and Measure works again.
+    QTRY_VERIFY_WITH_TIMEOUT(redNear(middle.x(), middle.y()), 3000);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(60 + 25 * 0.6, 60 + 25 * 0.8));
+    QVERIFY(sheet.measure().valueText().contains(QStringLiteral("50")));
+}
+
+void QmlSmokeTest::whatIsAddedToADrawingHasItsLookInAStripOfItsOwn()
+{
+    QTemporaryDir cache;
+    loupe::app::ApplicationController controller(QStringLiteral("no-worker"), cache.path());
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/sheet/SheetWorkspace.qml")));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())}}));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* workspace = qobject_cast<QQuickItem*>(object.get());
+    QQuickWindow window;
+    window.resize(1100, 700);
+    workspace->setParentItem(window.contentItem());
+    workspace->setSize({1100, 700});
+    window.show();
+    window.requestActivate();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    controller.openFile(QUrl::fromLocalFile(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf")));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.sheet().ready(), 5000);
+    auto& sheet = controller.sheet();
+    sheet.setPage(0);
+    sheet.setScale(1);
+    auto& edit = sheet.edit();
+    auto* view = workspace->findChild<loupe::app::sheet::SheetView*>(QStringLiteral("sheetView"));
+    QTRY_VERIFY_WITH_TIMEOUT(view->drawn(), 5000);
+    const auto at = [view](const double x, const double y) { return view->mapToScene(view->toScreen(x, y)).toPoint(); };
+    const auto press = [&](const QString& name) {
+        auto* item = findItemByObjectName(workspace, name);
+        if (!item || !item->isVisible() || !item->isEnabled()) return false;
+        QCoreApplication::processEvents();
+        window.grabWindow(); // laid out as it is drawn: what shows in the strip moves the rest of it
+        QTest::mouseClick(&window, Qt::LeftButton, {}, item->mapToScene({item->width() / 2, item->height() / 2}).toPoint());
+        QCoreApplication::processEvents();
+        return true;
+    };
+
+    const auto item = [&](const char* name) { return findItemByObjectName(workspace, QLatin1String(name)); };
+    const auto shown = [&](const char* name) { const auto* one = item(name); return one && one->isVisible(); };
+    QVERIFY(press(QStringLiteral("sheetEdit")));
+    QVERIFY(!shown("sheetStyle")); // nothing to set yet
+
+    QVERIFY(press(QStringLiteral("sheetTool-text")));
+    QVERIFY(shown("sheetStyle") && shown("styleFont") && shown("styleFill") && !shown("styleCurved"));
+    // Laid out, which takes a frame.
+    QTRY_VERIFY_WITH_TIMEOUT(item("styleItalic")->x() > item("styleBold")->x() && item("styleFill")->x() > 0, 2000);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(100, 30));
+    auto* words = item("sheetWords");
+    QTRY_VERIFY_WITH_TIMEOUT(words->isVisible() && words->hasActiveFocus(), 2000);
+    QTest::keyClick(&window, Qt::Key_A);
+    // Its look changes while it is typed, and the typing goes on.
+    const auto size = edit.look().value(QStringLiteral("size")).toDouble();
+    QVERIFY(press(QStringLiteral("styleLarger")));
+    QVERIFY(edit.look().value(QStringLiteral("size")).toDouble() > size);
+    QVERIFY(press(QStringLiteral("styleBold")));
+    QCOMPARE(edit.look().value(QStringLiteral("bold")).toBool(), true);
+    QVERIFY(press(QStringLiteral("styleFill")));
+    QQuickItem* yellow = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((yellow = findItemByObjectName(window.contentItem(), QStringLiteral("styleChoice-#FFE58A"))) != nullptr && yellow->isVisible(), 2000);
+    QTest::qWait(200);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, yellow->mapToScene(yellow->boundingRect().center()).toPoint());
+    QCOMPARE(edit.look().value(QStringLiteral("fill")).toString(), QStringLiteral("#FFE58A"));
+    QVERIFY(words->hasActiveFocus());
+    QTest::keyClick(&window, Qt::Key_B);
+    QTest::keyClick(&window, Qt::Key_Return);
+    QCOMPARE(edit.notes().size(), std::size_t{1});
+    const auto& note = edit.notes().front();
+    QCOMPARE(QString::fromStdString(note.text).toLower(), QStringLiteral("ab"));
+    QVERIFY(note.filled);
+    QVERIFY(note.font.bold);
+    QVERIFY(note.size > size);
+    QTRY_VERIFY_WITH_TIMEOUT(shown("sheetGrip-turn") && shown("sheetGrip-corner"), 2000);
+    QVERIFY(press(QStringLiteral("styleFill"))); // closed
+
+    // Yellow is what there is beside the words.
+    const auto words1 = loupe::sheet::frameOf(note, edit.style());
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(0, 75)); // nothing selected
+    QTRY_VERIFY_WITH_TIMEOUT(!shown("sheetStyle"), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT([&] {
+        const auto p = words1.at(-0.9, 0);
+        const auto image = window.grabWindow();
+        const auto c = image.pixelColor((QPointF(at(p.x, p.y)) * image.devicePixelRatio()).toPoint());
+        return std::abs(c.red() - 0xFF) < 4 && std::abs(c.green() - 0xE5) < 4 && std::abs(c.blue() - 0x8A) < 4;
+    }(), 3000);
+
+    // A rectangle is rounded by a dot in its corner.
+    QVERIFY(press(QStringLiteral("sheetTool-rectangle")));
+    const auto drag = [&](const QPoint from, const QPoint to) {
+        QTest::mouseMove(&window, from);
+        QTest::mousePress(&window, Qt::LeftButton, {}, from);
+        for (int i = 1; i <= 4; ++i) QTest::mouseMove(&window, from + (to - from) * i / 4);
+        QTest::mouseRelease(&window, Qt::LeftButton, {}, to);
+    };
+    drag(at(20, 20), at(120, 50));
+    QCOMPARE(edit.notes().size(), std::size_t{2});
+    QVERIFY(!shown("styleFont") && shown("styleStroke"));
+    // Its size, and another typed for it.
+    QTRY_VERIFY_WITH_TIMEOUT(shown("sheetMeasures") && shown("style-width") && shown("style-height") && !shown("style-length"), 2000);
+    // Laid out, which takes a frame.
+    const auto across = [&](const char* name) { return item(name)->mapToScene({0, 0}).x(); };
+    QTRY_VERIFY_WITH_TIMEOUT(across("style-height") > across("style-width") && across("styleFill") > across("style-height"), 2000);
+    QVERIFY(press(QStringLiteral("style-width")));
+    QTRY_VERIFY_WITH_TIMEOUT(item("style-width")->hasActiveFocus(), 2000);
+    for (const auto key : {Qt::Key_9, Qt::Key_0}) QTest::keyClick(&window, key);
+    QTest::keyClick(&window, Qt::Key_Tab);
+    QVERIFY(std::abs(edit.look().value(QStringLiteral("width")).toDouble() - 90) < 1e-9);
+    QVERIFY(item("style-height")->hasActiveFocus());
+    QTest::keyClick(&window, Qt::Key_Escape);
+    // None of a long number is cut off, in whatever unit it is shown.
+    const auto fits = [&](const QString& text) {
+        const auto* field = item("style-width");
+        return field->property("text").toString() == text
+            && field->property("contentWidth").toDouble() <= field->width() - field->property("leftPadding").toDouble() - field->property("rightPadding").toDouble();
+    };
+    edit.set(QStringLiteral("width"), 1054.1516);
+    QTRY_VERIFY_WITH_TIMEOUT(fits(QStringLiteral("1054.15")), 2000);
+    QVERIFY(press(QStringLiteral("style-width-unit")));
+    QQuickItem* inches = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((inches = findItemByObjectName(window.contentItem(), QStringLiteral("sizesIn-in"))) != nullptr && inches->isVisible() && inches->height() > 10, 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(!window.grabWindow().isNull() && inches->parentItem() && inches->y() > 20 && inches->y() < 50, 2000);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, inches->mapToScene({inches->width() / 2, inches->height() / 2}).toPoint());
+    QTRY_COMPARE_WITH_TIMEOUT(edit.sizeUnit(), QStringLiteral("in"), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT(fits(QStringLiteral("41.502")), 2000);
+    edit.setSizeUnit(QStringLiteral("mm"));
+    // Sizes set one right after the other are one step back.
+    edit.undo();
+    QTRY_VERIFY_WITH_TIMEOUT(shown("sheetGrip-radius"), 2000);
+    const auto dot = item("sheetGrip-radius")->mapToScene({0, 0}).toPoint();
+    const auto centre = at(70, 35);
+    drag(dot, dot + QPoint(centre.x() > dot.x() ? 20 : -20, centre.y() > dot.y() ? 20 : -20));
+    QVERIFY(edit.notes().back().corner > 0);
+
+    // The tools of both bars are in even steps, their symbols on one line.
+    const auto even = [&](const std::initializer_list<const char*> names) {
+        const auto* first = item(*names.begin());
+        for (const auto* name : names) {
+            const auto* one = item(name);
+            if (!one || one->width() != first->width() || one->mapToScene({0, 0}).y() != first->mapToScene({0, 0}).y()) return false;
+        }
+        return first->width() > 30;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(even({"sheetTool-select", "sheetTool-dimension", "sheetTool-text", "sheetTool-rectangle", "sheetRemove", "sheetOriginal", "sheetDone"}), 2000);
+
+    // Each end of a line has a mark of its own.
+    QVERIFY(press(QStringLiteral("sheetTool-line")));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(30, 60));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(110, 62));
+    QTest::keyClick(&window, Qt::Key_Return);
+    QCOMPARE(edit.notes().size(), std::size_t{3});
+    QTRY_VERIFY_WITH_TIMEOUT(shown("styleFinish") && even({"styleColor", "styleStart", "styleFinish", "styleCurved", "styleMore"}), 2000);
+    QVERIFY(press(QStringLiteral("styleFinish")));
+    QQuickItem* diamond = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((diamond = findItemByObjectName(window.contentItem(), QStringLiteral("styleEnd-diamond"))) != nullptr && diamond->isVisible(), 2000);
+    QTest::qWait(200);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, diamond->mapToScene(diamond->boundingRect().center()).toPoint());
+    QCOMPARE(edit.look().value(QStringLiteral("finish")).toString(), QStringLiteral("diamond"));
+    QCOMPARE(edit.look().value(QStringLiteral("start")).toString(), QStringLiteral("none"));
+    QVERIFY(edit.notes().back().finish == loupe::sheet::Note::End::Diamond);
+    QVERIFY(press(QStringLiteral("styleFinish"))); // closed
+
+    // In a narrow window both strips are still inside the drawing's panel.
+    workspace->setSize({700, 600});
+    QVERIFY(press(QStringLiteral("sheetTool-text")));
+    for (const auto* name : {"sheetStyle", "sheetDock"}) {
+        const auto* strip = item(name);
+        QTRY_VERIFY2_WITH_TIMEOUT(strip->x() >= 0 && strip->x() + strip->width() <= strip->parentItem()->width(), qPrintable(QStringLiteral("%1: %2 in %3").arg(QLatin1String(name)).arg(strip->width()).arg(strip->parentItem()->width())), 2000);
+    }
+    QVERIFY(!shown("styleFont"));
+}
+
+void QmlSmokeTest::aDrawingsLayersAreEditedInTheirList()
+{
+    QTemporaryDir cache;
+    loupe::app::ApplicationController controller(QStringLiteral("no-worker"), cache.path());
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/sheet/SheetWorkspace.qml")));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())}}));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* workspace = qobject_cast<QQuickItem*>(object.get());
+    QQuickWindow window;
+    window.resize(1100, 700);
+    workspace->setParentItem(window.contentItem());
+    workspace->setSize({1100, 700});
+    window.show();
+    window.requestActivate();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    controller.openFile(QUrl::fromLocalFile(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf")));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.sheet().ready(), 5000);
+    auto& sheet = controller.sheet();
+    sheet.setPage(0);
+    sheet.setScale(1);
+    auto& edit = sheet.edit();
+    auto* view = workspace->findChild<loupe::app::sheet::SheetView*>(QStringLiteral("sheetView"));
+    QTRY_VERIFY_WITH_TIMEOUT(view->drawn(), 5000);
+    const auto press = [&](const QString& name) {
+        auto* item = findItemByObjectName(workspace, name);
+        if (!item || !item->isVisible() || !item->isEnabled()) return false;
+        QCoreApplication::processEvents();
+        QTest::mouseClick(&window, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
+        QCoreApplication::processEvents();
+        return true;
+    };
+
+    const auto item = [&](const char* name) { return findItemByObjectName(workspace, QLatin1String(name)); };
+    auto& layers = *qobject_cast<loupe::app::sheet::SheetLayers*>(sheet.layersObject());
+    const auto named = [&](const QString& name) {
+        for (int i = 0; i < layers.count(); ++i)
+            if (layers.data(layers.index(i), loupe::app::sheet::SheetLayers::NameRole).toString() == name) return i;
+        return -1;
+    };
+    auto* list = item("sheetLayers");
+    QVERIFY(list != nullptr);
+    const auto row = [&](const int index) {
+        QQuickItem* found = nullptr;
+        QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, found), Q_ARG(int, index));
+        return found;
+    };
+    const auto click = [&](QQuickItem* one, const Qt::KeyboardModifiers keys = {}) {
+        QTest::mouseClick(&window, Qt::LeftButton, keys, one->mapToScene(QPointF(70, one->height() / 2)).toPoint());
+        QCoreApplication::processEvents();
+    };
+    const auto before = layers.count();
+    QVERIFY(!edit.active());
+
+    // A new one has its name typed at once, and what is added goes on it.
+    QVERIFY(press(QStringLiteral("addLayer")));
+    QVERIFY(edit.active());
+    QCOMPARE(layers.count(), before + 1);
+    QQuickItem* field = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((field = item("layerName")) != nullptr && field->hasActiveFocus(), 2000);
+    for (const auto key : {Qt::Key_Q, Qt::Key_C}) QTest::keyClick(&window, key);
+    QTest::keyClick(&window, Qt::Key_Return);
+    QTRY_VERIFY_WITH_TIMEOUT(named(QStringLiteral("qc")) >= 0, 2000);
+    QCOMPARE(layers.drawnOn(), layers.data(layers.index(named(QStringLiteral("qc"))), loupe::app::sheet::SheetLayers::NumberRole).toInt());
+    QTRY_VERIFY_WITH_TIMEOUT(item("layerName") == nullptr, 2000);
+
+    // Two selected, and deleted with the keyboard. Undo brings them back.
+    QTRY_VERIFY_WITH_TIMEOUT(row(named(QStringLiteral("PART"))) != nullptr && row(named(QStringLiteral("qc"))) != nullptr, 2000);
+    click(row(named(QStringLiteral("PART"))));
+    QCOMPARE(list->property("chosen").toList().size(), 1);
+    click(row(named(QStringLiteral("qc"))), Qt::ControlModifier);
+    QCOMPARE(list->property("chosen").toList().size(), 2);
+    QTest::keyClick(&window, Qt::Key_Delete);
+    QCOMPARE(layers.count(), before - 1);
+    QCOMPARE(named(QStringLiteral("PART")), -1);
+    edit.undo();
+    QCOMPARE(layers.count(), before + 1);
+
+    // The eye only hides.
+    QTRY_VERIFY_WITH_TIMEOUT(row(named(QStringLiteral("PART"))) != nullptr, 2000);
+    auto* eye = findItemByObjectName(row(named(QStringLiteral("PART"))), QStringLiteral("layerEye"));
+    QVERIFY(eye != nullptr);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, eye->mapToScene(eye->boundingRect().center()).toPoint());
+    QCOMPARE(layers.hiddenCount(), 1);
+    QVERIFY(named(QStringLiteral("PART")) >= 0);
+
+    // Its colour, from the list beside it.
+    auto* swatch = findItemByObjectName(row(named(QStringLiteral("PART"))), QStringLiteral("layerSwatch"));
+    QVERIFY(swatch != nullptr);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, swatch->mapToScene(swatch->boundingRect().center()).toPoint());
+    QQuickItem* red = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((red = findItemByObjectName(window.contentItem(), QStringLiteral("layerColor-#FF3B30"))) != nullptr && red->isVisible(), 2000);
+    QTest::qWait(200);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, red->mapToScene(red->boundingRect().center()).toPoint());
+    QCOMPARE(layers.data(layers.index(named(QStringLiteral("PART"))), loupe::app::sheet::SheetLayers::ColorRole).toString().toUpper(), QStringLiteral("#FF3B30"));
+}
+
+void QmlSmokeTest::aDrawingsTabHasNothingOfTheThreeDimensionalTools()
+{
+    QQmlEngine engine;
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_MAIN_QML_PATH)));
+    std::unique_ptr<QObject> object(component.create());
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* window = qobject_cast<QQuickWindow*>(object.get());
+    QVERIFY(window != nullptr);
+    QTRY_VERIFY_WITH_TIMEOUT(window->isExposed(), 3000);
+    QVERIFY(QMetaObject::invokeMethod(object.get(), "openStepFile",
+                                      Q_ARG(QVariant, QVariant::fromValue(QUrl::fromLocalFile(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf"))))));
+    auto* controller = object->property("controller").value<loupe::app::ApplicationController*>();
+    QVERIFY(controller != nullptr);
+    QTRY_VERIFY_WITH_TIMEOUT(controller->sheet().ready(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(findItemByObjectName(window->contentItem(), QStringLiteral("sheetView")) != nullptr, 3000);
+    auto* view = findItemByObjectName(window->contentItem(), QStringLiteral("sheetView"));
+    QTRY_VERIFY_WITH_TIMEOUT(view->isVisible(), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(view->property("drawn").toBool(), 5000);
+    for (const auto* name : {"inspectTreeSplitter", "viewCubeBody"}) {
+        const auto* item = findItemByObjectName(window->contentItem(), QString::fromLatin1(name));
+        QVERIFY2(item == nullptr || !item->isVisible(), name);
+    }
 }
 
 void QmlSmokeTest::drawingQueueThumbnailFlattensTheCapturedPreview()

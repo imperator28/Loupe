@@ -58,7 +58,7 @@ Item {
             verify(!source.visible)
             button.clicked()
             verify(controller.pickingPlane)
-            compare(button.text, "Click a flat face or a hole in the view…")
+            compare(button.text, "Click…")
             button.clicked()
             verify(!controller.pickingPlane)
 
@@ -68,7 +68,23 @@ Item {
             compare(source.text, "Plane of: Flat face on Bracket-2")
             verify(button.selectedAppearance)
         }
-    
+
+        function test_flipIsAButtonThatSwapsTheKeptSide() {
+            const controller = createTemporaryObject(controllerComponent, root)
+            const panel = createTemporaryObject(panelComponent, root, { theme: appTheme, taskController: controller })
+            const button = findChild(panel, "sectionFlipButton")
+            verify(button)
+            verify(!button.checkable)
+            compare(button.Accessible.name, "Flip section")
+            mouseClick(button)
+            verify(controller.flipped)
+            mouseClick(button)
+            verify(!controller.flipped)
+            button.forceActiveFocus()
+            keyClick(Qt.Key_Space)
+            verify(controller.flipped)
+        }
+
         function test_anAxisSectionOffersAcrossOrThroughAtAnAngle() {
             const controller = createTemporaryObject(controllerComponent, root)
             const panel = createTemporaryObject(panelComponent, root, { theme: appTheme, taskController: controller })

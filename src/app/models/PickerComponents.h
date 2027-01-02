@@ -18,11 +18,14 @@ struct PickerComponent final {
     QString id;
     QString parentId;
     QString name;
+    QString sourceName;   // in the file, when it is called something else in Loupe
     QString hierarchyPath;
-    // The part definition this row places, for a part; empty for an assembly. Every copy of
-    // one part has the same one, which is what tells copies apart from parts that only share
-    // a name.
+    // The part definition this row places, for a part; empty for an assembly.
     QString definitionId;
+    // The part this row is a copy of, which is what tells copies apart from parts that only
+    // share a name: the definition, or, where the file defines one part several times over,
+    // the first of those definitions.
+    QString partId;
     int kind{};
     int depth{};
     bool exportable{};
@@ -49,10 +52,10 @@ public:
     [[nodiscard]] QString pickerNodeForSceneNode(const QString& nodeId) const;
 
     // Equal for two rows exactly when exporting either writes the same thing, apart from
-    // where it sits in the assembly. A part is identified by its definition, so every copy of
+    // where it sits in the assembly. A part is identified by `partId`, so every copy of
     // it matches and two different parts that happen to share a name do not. A sub-assembly
     // has no definition in the snapshot, so it is identified by its name and the identities
-    // of what it contains: a second copy of "Carriage" brings in the same part definitions,
+    // of what it contains: a second copy of "Carriage" brings in the same parts,
     // so it matches the first. Empty for an unknown node.
     [[nodiscard]] QString identityKey(const QString& nodeId) const;
     // The name of a part definition (the STEP product), or empty when it is not known.

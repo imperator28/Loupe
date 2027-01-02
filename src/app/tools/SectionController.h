@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QVariantMap>
 #include <QVector3D>
 
 namespace loupe::app::tools {
@@ -64,6 +65,9 @@ public:
     [[nodiscard]] double axisAngle() const noexcept { return axisAngle_; }
     // The plane through the axis at `degrees`: its normal (square to the axis).
     [[nodiscard]] static QVector3D throughAxisNormal(const QVector3D& direction, double degrees);
+    // The whole section, and back to it.
+    [[nodiscard]] QVariantMap state() const;
+    void restoreState(const QVariantMap& state);
     Q_INVOKABLE void beginPlanePick();
     Q_INVOKABLE void cancelPlanePick();
     Q_INVOKABLE void beginInteraction();
