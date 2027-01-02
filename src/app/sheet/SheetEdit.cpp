@@ -145,6 +145,14 @@ Vec up(const Vec along) { return {-along.y, along.x}; }
 constexpr std::array<Vec, 4> kCorners{Vec{-1, 1}, Vec{1, 1}, Vec{1, -1}, Vec{-1, -1}};
 constexpr std::array<Vec, 4> kSides{Vec{0, 1}, Vec{1, 0}, Vec{0, -1}, Vec{-1, 0}};
 
+constexpr std::array<const char*, 9> kEnds{"", "none", "arrow", "open", "dot", "ring", "square", "diamond", "bar"};
+QString nameOf(const Note::End end) { return QString::fromLatin1(kEnds[static_cast<std::size_t>(end)]); }
+Note::End endFrom(const QString& name)
+{
+    const auto it = std::find_if(kEnds.begin(), kEnds.end(), [&](const char* end) { return name == QLatin1String(end); });
+    return it == kEnds.end() ? Note::End::Usual : static_cast<Note::End>(it - kEnds.begin());
+}
+
 // Three digits are as many as anyone sets by hand.
 double rounded(const double value)
 {
@@ -450,7 +458,8 @@ QVariantMap SheetEdit::look() const
             {QStringLiteral("size"), word.size}, {QStringLiteral("font"), QString::fromStdString(word.font.family)}, {QStringLiteral("bold"), word.font.bold}, {QStringLiteral("italic"), word.font.italic},
             {QStringLiteral("align"), static_cast<int>(first(text).align)}, {QStringLiteral("leading"), word.leading}, {QStringLiteral("margin"), word.margin},
             {QStringLiteral("corner"), placed ? cornerOf(box, frame) : std::max(0.0, box.corner)}, {QStringLiteral("cornerMost"), placed ? std::min(frame.width, frame.height) / 2 : 0},
-            {QStringLiteral("turn"), box.turn * 180 / std::numbers::pi}, {QStringLiteral("curved"), curved}};
+            {QStringLiteral("turn"), box.turn * 180 / std::numbers::pi}, {QStringLiteral("curved"), curved},
+            {QStringLiteral("start"), nameOf(endsOf(line).first)}, {QStringLiteral("finish"), nameOf(endsOf(line).second)}};
 }
 
 void SheetEdit::apply(const QString& key, const std::function<void(Note&)>& change)
@@ -548,6 +557,9 @@ void SheetEdit::set(const QString& key, const QVariant& value)
         apply(key, [&](Note& n) { n.leading = std::clamp(number, 0.6, 3.0); });
     } else if (key == QStringLiteral("margin")) {
         apply(key, [&](Note& n) { n.margin = std::clamp(number, 0.0, 4.0); });
+    } else if (key == QStringLiteral("start") || key == QStringLiteral("finish")) {
+        const auto end = endFrom(name);
+        if (end != Note::End::Usual) apply(key, [&](Note& n) { if (isLine(n.kind)) (key == QStringLiteral("start") ? n.start : n.finish) = end; });
     } else if (key == QStringLiteral("curved")) {
         const auto curved = value.toBool();
         // One point's own bend, when one is picked; else the whole line's, and the next ones'.
@@ -612,6 +624,7 @@ void SheetEdit::resetLook()
         n.corner = -1;
         n.wrap = 0;
         n.leading = n.margin = 1;
+        n.start = n.finish = Note::End::Usual;
     });
 }
 
@@ -1018,7 +1031,7 @@ std::vector<SheetEdit::GripPoint> SheetEdit::grips(const double pixel) const
             add(Grip::Side, i, frame.at(kSides[static_cast<std::size_t>(i)].x, kSides[static_cast<std::size_t>(i)].y));
         }
         if (note->kind != Note::Kind::Circle) {
-            add(Grip::Turn, 0, frame.at(0, 1) + up(frame.along) * (24 * pixel));
+            add(Grip::Turn, 0, frame.at(0, 1) + up(frame.along) * (28 * pixel));
             const auto shaped = note->kind == Note::Kind::Rectangle || note->filled || note->outlined;
             if (shaped && std::min(wide, high) >= 44) {
                 const auto inset = std::clamp(cornerOf(*note, frame), 12 * pixel, std::min(frame.width, frame.height) / 2);
@@ -1063,7 +1076,8 @@ SheetEdit::GripPoint SheetEdit::gripAt(const Pointer& pointer) const
     GripPoint best;
     auto least = 9 * pixel;
     for (const auto& point : points) {
-        const auto distance = length(point.at - pointer.at);
+        // The one it is turned by is larger.
+        const auto distance = length(point.at - pointer.at) * (point.grip == Grip::Turn ? 0.7 : 1);
         if (small && distance > 3 * pixel) continue;
         // Later ones lie over earlier ones.
         if (distance <= least) {
@@ -1532,6 +1546,8 @@ QJsonObject SheetEdit::toJson(const Document& document) const
             for (const auto& p : n.path) path.append(QJsonArray{p.at.x, p.at.y, p.in.x, p.in.y, p.out.x, p.out.y, p.automatic});
             object.insert(QStringLiteral("path"), path);
         }
+        if (n.start != Note::End::Usual) object.insert(QStringLiteral("start"), nameOf(n.start));
+        if (n.finish != Note::End::Usual) object.insert(QStringLiteral("finish"), nameOf(n.finish));
         if (n.filled) object.insert(QStringLiteral("fill"), nameOf(n.fill));
         if (n.fillOpacity != 1) object.insert(QStringLiteral("fillOpacity"), n.fillOpacity);
         if (n.kind == Note::Kind::Text) object.insert(QStringLiteral("outline"), nameOf(n.outline));
@@ -1588,6 +1604,8 @@ void SheetEdit::fromJson(const QJsonObject& json, const Document& document)
                 path.push_back({{p[0].toDouble(), p[1].toDouble()}, {p[2].toDouble(), p[3].toDouble()}, {p[4].toDouble(), p[5].toDouble()}, p[6].toBool()});
             }
             n = withNodes(n, std::move(path));
+            n.start = endFrom(object.value(QStringLiteral("start")).toString());
+            n.finish = endFrom(object.value(QStringLiteral("finish")).toString());
         }
         if (const auto fill = object.value(QStringLiteral("fill")).toString(); !fill.isEmpty()) {
             n.filled = true;

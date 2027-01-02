@@ -26,23 +26,24 @@ Item {
             rotation: at.turn
             Rectangle {
                 readonly property bool square: grip.kind === "corner" || grip.kind === "side"
-                readonly property real size: grip.kind === "turn" ? 14 : square ? 9 : grip.kind === "node" || grip.kind === "place" ? 10 : 8
+                readonly property real size: grip.kind === "turn" ? 20 : square ? 9 : grip.kind === "node" || grip.kind === "place" ? 10 : 8
                 anchors.centerIn: parent
                 width: size
                 height: size
                 radius: square ? 2 : size / 2
                 antialiasing: true
                 color: grip.at.lit || grip.kind === "handle" ? root.theme.accent : grip.kind === "between" ? root.theme.viewportToolbarActive : root.theme.surface3
-                border.width: 1.5
+                // The arrow that goes round is a ring of its own.
+                border.width: grip.kind === "turn" ? 0 : 1.5
                 border.color: root.theme.accent
                 ToolIcon {
                     visible: grip.kind === "turn"
                     anchors.centerIn: parent
-                    width: 11
-                    height: 11
-                    strokeWidth: 2
+                    width: 18
+                    height: 18
+                    strokeWidth: 1.5
                     name: "styleTurn"
-                    color: root.theme.accent
+                    color: grip.at.lit ? root.theme.accentForeground : root.theme.accent
                 }
                 // The dot in the middle of a corner's handle, as everywhere else it is a radius.
                 Rectangle { visible: grip.kind === "radius"; anchors.centerIn: parent; width: 2; height: 2; radius: 1; color: root.theme.accent }

@@ -618,7 +618,8 @@ Mesh SheetView::markMesh() const
             for (const auto& note : edit.notesShown()) {
                 if (std::find(ids.begin(), ids.end(), note.id) == ids.end() || note.id == 0) continue;
                 const auto shape = shapeOf(note, edit.style());
-                for (const auto& stroke : shape.strokes) path(stroke, pixels, color);
+                for (const auto* lines : {&shape.strokes, &shape.marks})
+                    for (const auto& stroke : *lines) path(stroke, pixels, color);
                 for (const auto& label : shape.labels) {
                     const auto wide = edit.style().width(label.text, label.font) * label.height;
                     const auto pad = 3 / scale_;
@@ -632,14 +633,15 @@ Mesh SheetView::markMesh() const
         };
         const auto soft = pack(accent_, 0.5);
         if (const auto entity = edit.hoveredEntity()) entities({*entity}, 4, soft);
-        if (const auto note = edit.hoveredNote()) notes({*note}, 4, soft);
+        // What is selected has its handles already.
+        if (const auto note = edit.hoveredNote(); note && std::ranges::find(edit.selectedNotes(), *note) == edit.selectedNotes().end()) notes({*note}, 4, soft);
         entities(edit.selectedEntities(), 3, pack(accent_, 0.9));
         if (const auto one = edit.gripped()) {
             const auto accent = pack(accent_, 1);
             if (hasFrame(*one)) {
                 const auto frame = frameOf(*one, edit.style());
                 path({frame.at(-1, 1), frame.at(1, 1), frame.at(1, -1), frame.at(-1, -1), frame.at(-1, 1)}, 1.25, accent);
-                if (one->kind != Note::Kind::Circle && !edit.grips(1 / scale_).empty()) line(frame.at(0, 1), frame.at(0, 1) + Vec{-frame.along.y, frame.along.x} * (24 / scale_), 1.25, accent);
+                if (one->kind != Note::Kind::Circle && !edit.grips(1 / scale_).empty()) line(frame.at(0, 1), frame.at(0, 1) + Vec{-frame.along.y, frame.along.x} * (19 / scale_), 1.25, accent);
             } else {
                 notes(edit.selectedNotes(), 1.25, accent);
                 for (const auto& point : edit.grips(1 / scale_))

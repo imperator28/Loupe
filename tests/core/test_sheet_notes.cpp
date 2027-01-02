@@ -283,3 +283,42 @@ TEST_CASE("A line with bends is one line, curved where it is asked to be")
         CHECK(written.find("georgiab.ttf") != std::string::npos);
     }
 }
+
+TEST_CASE("Each end of a line has the mark it was given", "[sheet][notes]")
+{
+    using End = Note::End;
+    Note note;
+    note.a = {0, 0};
+    note.b = {100, 0};
+    CHECK(shapeOf(note, kStyle).fills.empty());
+    CHECK(endsOf(note) == std::pair{End::None, End::None});
+    note.start = End::Arrow;
+    note.finish = End::Ring;
+    auto shape = shapeOf(note, kStyle);
+    CHECK(shape.fills.size() == 1);
+    REQUIRE(shape.marks.size() == 1);
+    // The ring is empty: the line ends at its edge.
+    CHECK(shape.strokes.front().back().x < 99.5);
+    CHECK(shape.strokes.front().front().x > 1);
+    note.finish = End::Diamond;
+    shape = shapeOf(note, kStyle);
+    CHECK(shape.fills.size() == 2);
+    // On a line too short for both, each has half of it.
+    note.b = {2, 0};
+    for (const auto& p : shapeOf(note, kStyle).fills.front()) CHECK(p.x < 1.001);
+
+    // An arrow without its tip, curved, with a ring; and the words keep clear of a dot.
+    Note arrow;
+    arrow.kind = Note::Kind::Arrow;
+    arrow.b = {50, 0};
+    arrow.text = "Weld";
+    CHECK(endsOf(arrow) == std::pair{End::Arrow, End::None});
+    const auto before = wordsOf(arrow, kStyle).at(-1, 0).x;
+    arrow.finish = End::Dot;
+    CHECK(wordsOf(arrow, kStyle).at(-1, 0).x > before + 0.5);
+    arrow.start = End::Ring;
+    arrow = withNodes(arrow, {{{0, 0}, {}, {10, 20}, false}, {{50, 0}, {-10, 20}, {}, false}});
+    const auto nodes = drawnNodesOf(arrow);
+    REQUIRE(nodes.size() == 2);
+    CHECK(std::abs(std::hypot(nodes.front().at.x, nodes.front().at.y) - arrow.size * kNoteArrow * 0.27) < 1e-6);
+}

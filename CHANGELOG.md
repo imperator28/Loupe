@@ -23,7 +23,7 @@
   squircle (#57).
 - **Lines and arrows with as many bends as you click**: drag while you click for a smooth Bézier
   curve, Shift for straight or 45°, double-click to finish. Points and handles can be dragged
-  afterwards (#57).
+  afterwards. Each end can be a filled or open arrow, dot, circle, square, diamond or bar (#57).
 - **File > Export as PDF or DXF** for drawings: PDF at true size or fitted to a paper size; DXF
   with everything you did not touch exactly as it was and added dimensions that CAD can edit.
   Capture makes line art on a transparent background (#57).

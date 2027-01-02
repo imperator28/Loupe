@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 // What is added to an opened drawing: dimensions, text, arrows and plain shapes. Each is kept as
@@ -42,6 +43,10 @@ struct Note final {
     Vec b;
     // Of a line or an arrow with bends all its points, `a` the first and `b` the last.
     std::vector<PathNode> path;
+    // What is at `a` and at `b` of a line or an arrow. Usual: a tip where an arrow points.
+    enum class End : std::uint8_t { Usual, None, Arrow, Open, Dot, Ring, Square, Diamond, Bar };
+    End start{End::Usual};
+    End finish{End::Usual};
     Vec c;           // where a dimension's line and number are
     double scale{1}; // a dimension's: how many times its size what it measures is drawn
     std::string text; // UTF-8, lines apart by \n
@@ -81,7 +86,8 @@ struct NoteShape final {
     std::vector<Vec> backdrop; // closed and convex, in the fill's colour, under the rest
     std::vector<Vec> border;   // closed, around words, in the outline's
     std::vector<std::vector<Vec>> strokes;
-    std::vector<std::vector<Vec>> fills; // arrowheads
+    std::vector<std::vector<Vec>> marks; // ends that are lines, never dashed
+    std::vector<std::vector<Vec>> fills; // arrowheads and other solid ends, each convex
     std::vector<NoteLabel> labels;
     Box box;
 };
@@ -122,6 +128,10 @@ struct NoteFrame final {
 [[nodiscard]] Note withNodes(Note note, std::vector<PathNode> nodes);
 // With one more point where segment `segment` is at `t`, which changes nothing of its course.
 [[nodiscard]] std::vector<PathNode> withNodeAt(std::vector<PathNode> nodes, std::size_t segment, double t);
+// What is at its first and its last point, never Usual.
+[[nodiscard]] std::pair<Note::End, Note::End> endsOf(const Note& note);
+// Its points as far as the line is drawn: a ring at an end is empty.
+[[nodiscard]] std::vector<PathNode> drawnNodesOf(const Note& note);
 [[nodiscard]] Vec pointOn(const PathNode& from, const PathNode& to, double t);
 [[nodiscard]] std::vector<Vec> flattened(const std::vector<PathNode>& nodes);
 

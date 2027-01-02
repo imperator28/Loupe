@@ -237,7 +237,7 @@ bool Note::operator==(const Note& o) const
     return samePath && id == o.id && page == o.page && kind == o.kind && measure == o.measure && same(a, o.a) && same(b, o.b) && same(c, o.c) && scale == o.scale
         && text == o.text && alike(color, o.color) && weight == o.weight && dashed == o.dashed && size == o.size && font == o.font && filled == o.filled && alike(fill, o.fill)
         && fillOpacity == o.fillOpacity && outlined == o.outlined && alike(outline, o.outline) && corner == o.corner && turn == o.turn && align == o.align && wrap == o.wrap
-        && leading == o.leading && margin == o.margin;
+        && leading == o.leading && margin == o.margin && start == o.start && finish == o.finish;
 }
 
 double dimensionValue(const Note& note)
@@ -347,13 +347,118 @@ NoteFrame frameOf(const Note& note, const NoteStyle& style)
     return frame;
 }
 
+std::pair<Note::End, Note::End> endsOf(const Note& note)
+{
+    const auto usual = note.kind == Note::Kind::Arrow ? Note::End::Arrow : Note::End::None;
+    return {note.start == Note::End::Usual ? usual : note.start, note.finish == Note::End::Usual ? Note::End::None : note.finish};
+}
+
+namespace {
+// How long an end may be: both have room on a short line.
+double endSize(const Note& note, const std::vector<Vec>& line)
+{
+    double whole = 0;
+    for (std::size_t i = 1; i < line.size(); ++i) whole += length(line[i] - line[i - 1]);
+    const auto [start, finish] = endsOf(note);
+    return std::min(note.size * kNoteArrow, start != Note::End::None && finish != Note::End::None ? whole / 2 : whole);
+}
+// From its point to its edge.
+double endRadius(const Note::End end, const double size)
+{
+    switch (end) {
+    case Note::End::Dot:
+    case Note::End::Ring: return size * 0.27;
+    case Note::End::Square: return size * 0.24;
+    case Note::End::Diamond: return size * 0.34;
+    default: return 0;
+    }
+}
+
+// Draws one end of a line that begins at its front, and shortens the line to where it meets it.
+void endMark(NoteShape& shape, std::vector<Vec>& line, const Note::End end, const double size)
+{
+    if (end == Note::End::None || line.size() < 2 || !(size > 0)) return;
+    const auto reached = [&](double distance) {
+        std::size_t i = 1;
+        for (; i + 1 < line.size() && length(line[i] - line[i - 1]) < distance; ++i) distance -= length(line[i] - line[i - 1]);
+        return std::pair{i, line[i - 1] + unit(line[i] - line[i - 1]) * distance};
+    };
+    const auto shorten = [&](const double by) {
+        const auto [next, start] = reached(by);
+        line.erase(line.begin(), line.begin() + static_cast<std::ptrdiff_t>(next));
+        line.insert(line.begin(), start);
+    };
+    const auto tip = line.front();
+    const auto radius = endRadius(end, size);
+    // It lies along the line as far as it reaches.
+    const auto back = unit(reached(radius > 0 ? radius : size).second - tip);
+    const auto side = across(back);
+    switch (end) {
+    case Note::End::Arrow:
+        arrowHead(shape, tip, back, size);
+        shorten(size * 0.8);
+        break;
+    case Note::End::Open: {
+        const auto reach = size * 0.75;
+        shape.marks.push_back({tip + back * reach + side * (reach * 0.5), tip, tip + back * reach - side * (reach * 0.5)});
+        break;
+    }
+    case Note::End::Dot:
+    case Note::End::Ring: {
+        std::vector<Vec> rim;
+        constexpr int kSteps = 36;
+        for (int i = 0; i < kSteps; ++i) rim.push_back(tip + Vec{std::cos(2 * kPi * i / kSteps), std::sin(2 * kPi * i / kSteps)} * radius);
+        if (end == Note::End::Dot) {
+            shape.fills.push_back(std::move(rim));
+        } else {
+            rim.push_back(rim.front());
+            shape.marks.push_back(std::move(rim));
+            shorten(radius);
+        }
+        break;
+    }
+    case Note::End::Square: shape.fills.push_back({tip + (back + side) * radius, tip + (side - back) * radius, tip - (back + side) * radius, tip + (back - side) * radius}); break;
+    case Note::End::Diamond: shape.fills.push_back({tip + back * radius, tip + side * radius, tip - back * radius, tip - side * radius}); break;
+    case Note::End::Bar: shape.marks.push_back({tip + side * (size * 0.36), tip - side * (size * 0.36)}); break;
+    case Note::End::Usual:
+    case Note::End::None: break;
+    }
+}
+} // namespace
+
+std::vector<PathNode> drawnNodesOf(const Note& note)
+{
+    auto nodes = nodesOf(note);
+    const auto [start, finish] = endsOf(note);
+    const auto size = endSize(note, flattened(nodes));
+    // Cut where the stretch at that end leaves the ring.
+    const auto cut = [&](const bool first, const double radius) {
+        const auto segment = first ? 0 : nodes.size() - 2;
+        const auto tip = first ? nodes.front().at : nodes.back().at;
+        double in = first ? 0 : 1;
+        double out = first ? 1 : 0;
+        if (length(pointOn(nodes[segment], nodes[segment + 1], out) - tip) <= radius) return;
+        for (int i = 0; i < 40; ++i) {
+            const auto middle = (in + out) / 2;
+            (length(pointOn(nodes[segment], nodes[segment + 1], middle) - tip) < radius ? in : out) = middle;
+        }
+        nodes = withNodeAt(std::move(nodes), segment, out);
+        if (first) nodes.erase(nodes.begin());
+        else nodes.pop_back();
+    };
+    if (nodes.size() > 1 && start == Note::End::Ring) cut(true, endRadius(start, size));
+    if (nodes.size() > 1 && finish == Note::End::Ring) cut(false, endRadius(finish, size));
+    return nodes;
+}
+
 NoteFrame wordsOf(const Note& note, const NoteStyle& style)
 {
     if (note.kind != Note::Kind::Arrow) return around(frameOf(note, style), paddingOf(note) * -1);
     const auto words = layOut(note, style);
-    const auto gap = note.filled ? paddingOf(note) : Vec{note.size * 0.5, note.size * 0.5};
     // Which way the line arrives at them.
     const auto line = flattened(nodesOf(note));
+    const auto end = endRadius(endsOf(note).second, endSize(note, line));
+    const auto gap = (note.filled ? paddingOf(note) : Vec{note.size * 0.5, note.size * 0.5}) + Vec{end, end};
     auto before = line.size() - 1;
     while (before > 0 && length(note.b - line[before]) < note.size) --before;
     const auto way = unit(note.b - line[before]);
@@ -437,7 +542,27 @@ NoteShape shapeOf(const Note& note, const NoteStyle& style)
 {
     NoteShape shape;
     switch (note.kind) {
-    case Note::Kind::Line: shape.strokes.push_back(flattened(nodesOf(note))); break;
+    case Note::Kind::Line:
+    case Note::Kind::Arrow: {
+        auto line = flattened(nodesOf(note));
+        const auto size = endSize(note, line);
+        const auto [start, finish] = endsOf(note);
+        endMark(shape, line, start, size);
+        std::reverse(line.begin(), line.end());
+        endMark(shape, line, finish, size);
+        std::reverse(line.begin(), line.end());
+        shape.strokes.push_back(std::move(line));
+        if (note.kind == Note::Kind::Line || note.text.empty()) break;
+        const auto words = layOut(note, style);
+        const auto padding = paddingOf(note);
+        const auto box = wordsOf(note, style);
+        write(shape, note, style, words, box);
+        if (note.filled) {
+            const auto frame = around(box, padding);
+            shape.backdrop = roundedOutline(frame, cornerOf(note, frame));
+        }
+        break;
+    }
     case Note::Kind::Rectangle: {
         const auto frame = frameOf(note, style);
         auto outline = roundedOutline(frame, cornerOf(note, frame));
@@ -455,33 +580,6 @@ NoteShape shapeOf(const Note& note, const NoteStyle& style)
         }
         if (note.filled) shape.backdrop = rim;
         if (note.outlined) shape.strokes.push_back(std::move(rim));
-        break;
-    }
-    case Note::Kind::Arrow: {
-        auto line = flattened(nodesOf(note));
-        double whole = 0;
-        for (std::size_t i = 1; i < line.size(); ++i) whole += length(line[i] - line[i - 1]);
-        const auto head = std::min(note.size * kNoteArrow, whole);
-        // The head lies along the line as far as it reaches, and the line starts inside it.
-        const auto along = [&](double distance) {
-            std::size_t i = 1;
-            for (; i + 1 < line.size() && length(line[i] - line[i - 1]) < distance; ++i) distance -= length(line[i] - line[i - 1]);
-            return std::pair{i, line[i - 1] + unit(line[i] - line[i - 1]) * distance};
-        };
-        arrowHead(shape, note.a, unit(along(head).second - note.a), head);
-        const auto [next, start] = along(head * 0.8);
-        line.erase(line.begin(), line.begin() + static_cast<std::ptrdiff_t>(next));
-        line.insert(line.begin(), start);
-        shape.strokes.push_back(std::move(line));
-        if (note.text.empty()) break;
-        const auto words = layOut(note, style);
-        const auto padding = paddingOf(note);
-        const auto box = wordsOf(note, style);
-        write(shape, note, style, words, box);
-        if (note.filled) {
-            const auto frame = around(box, padding);
-            shape.backdrop = roundedOutline(frame, cornerOf(note, frame));
-        }
         break;
     }
     case Note::Kind::Text: {
@@ -506,7 +604,7 @@ NoteShape shapeOf(const Note& note, const NoteStyle& style)
     }
     for (const auto* line : {&shape.backdrop, &shape.border})
         for (const auto& p : *line) shape.box.add(p);
-    for (const auto& list : {&shape.strokes, &shape.fills})
+    for (const auto& list : {&shape.strokes, &shape.marks, &shape.fills})
         for (const auto& line : *list)
             for (const auto& p : line) shape.box.add(p);
     for (const auto& label : shape.labels) {
@@ -533,8 +631,9 @@ double distanceTo(const NoteShape& shape, const NoteStyle& style, const Vec at)
         }
         if (!left || !right) return 0;
     }
-    for (const auto& line : shape.strokes)
-        for (std::size_t i = 1; i < line.size(); ++i) least = std::min(least, segmentDistance(at, line[i - 1], line[i]));
+    for (const auto* lines : {&shape.strokes, &shape.marks})
+        for (const auto& line : *lines)
+            for (std::size_t i = 1; i < line.size(); ++i) least = std::min(least, segmentDistance(at, line[i - 1], line[i]));
     for (const auto& fill : shape.fills)
         for (std::size_t i = 0; i < fill.size(); ++i) least = std::min(least, segmentDistance(at, fill[i], fill[(i + 1) % fill.size()]));
     for (const auto& label : shape.labels) {

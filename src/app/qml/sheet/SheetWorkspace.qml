@@ -624,7 +624,7 @@ Item {
                 visible: root.editing && hintLabel.text.length > 0
                 z: 2
                 radius: height / 2
-                color: root.theme.viewportToolbarFill
+                color: Qt.alpha(root.theme.viewportToolbarFill, 1) // no lines of the drawing through it
                 border.color: root.theme.viewportToolbarHairline
                 Label {
                     id: hintLabel
@@ -656,12 +656,18 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 10
-                width: dockColumn.implicitWidth + 2 * 6
+                readonly property var names: root.editing ? [qsTr("Dimension"), qsTr("Rectangle"), qsTr("Original"), qsTr("Delete")] : [qsTr("Measure"), qsTr("Capture")]
+                readonly property int fullCell: 2 * Math.ceil((names.reduce((most, name) => Math.max(most, dockNames.advanceWidth(name)), 0) + 10) / 2)
+                // Symbols alone where the names would not fit.
+                readonly property bool bare: root.editing && viewport.width < 12 * (fullCell + 1) + 40
+                readonly property int cell: !bare ? fullCell : viewport.width < 440 ? 28 : 32
+                FontMetrics { id: dockNames; font.pixelSize: root.theme.fontCaption }
+                width: dockColumn.implicitWidth + 2 * 5
                 height: dockColumn.implicitHeight + 2 * 5
                 visible: root.sheet && root.sheet.ready
                 z: 2
                 radius: 9
-                color: root.theme.viewportToolbarFill
+                color: Qt.alpha(root.theme.viewportToolbarFill, 1) // no lines of the drawing through it
                 border.color: root.theme.viewportToolbarHairline
                 // What is between its buttons is not the drawing under it.
                 TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
@@ -704,12 +710,28 @@ Item {
                             lit: root.sending === "capture"
                             onClicked: root.send("capture")
                         }
-                        Label {
-                            Layout.preferredWidth: 52
-                            horizontalAlignment: Text.AlignHCenter
-                            text: qsTr("%1%").arg(Math.round(view.zoom * 100))
-                            color: root.theme.muted
-                            font.features: { "tnum": 1 }
+                        DockGap {}
+                        // Not a tool, but in step with them.
+                        Item {
+                            implicitWidth: dock.cell
+                            implicitHeight: 44
+                            Label {
+                                objectName: "sheetZoom"
+                                y: 14 - height / 2
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: qsTr("%1%").arg(Math.round(view.zoom * 100))
+                                color: root.theme.foreground
+                                font.features: { "tnum": 1 }
+                            }
+                            Label {
+                                y: 27
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter
+                                text: qsTr("Zoom")
+                                color: root.theme.muted
+                                font.pixelSize: root.theme.fontCaption
+                            }
                         }
                     }
                     RowLayout {
@@ -730,7 +752,7 @@ Item {
                                 onClicked: root.pickTool(modelData.key)
                             }
                         }
-                        StyleGap {}
+                        DockGap {}
                         DockButton {
                             objectName: "sheetRemove"
                             glyph: "editRemove"
@@ -955,54 +977,18 @@ Item {
         maximumWidth: Math.min(640, root.width - 3 * root.theme.spacing3 - 320)
     }
 
-    // A tool of the bar at the foot of the drawing: its symbol over its name, as on a model.
-    component DockButton: ThemedToolButton {
-        id: tool
-        property string glyph
-        property string hint: ""
-        property bool lit: false
-        // Symbols alone where the names would not fit.
-        readonly property bool bare: viewport.width < 740 && root.editing
+    // A tool of the bar at the foot of the drawing, all as wide as the longest name needs.
+    component DockButton: BarTool {
         theme: root.theme
-        checked: lit
-        focusPolicy: Qt.TabFocus
-        checkedFill: root.theme.viewportToolbarActive
-        implicitWidth: bare ? (viewport.width < 440 ? 28 : 32) : Math.max(52, toolName.implicitWidth + 12)
-        implicitHeight: 42
-        padding: 4
-        Accessible.name: text
-        contentItem: Item {
-            opacity: tool.enabled ? 1 : 0.45
-            Column {
-                anchors.centerIn: parent
-                spacing: 3
-                ToolIcon {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: 17
-                    height: 17
-                    strokeWidth: 1.6 * 17 / 24
-                    name: tool.glyph
-                    color: tool.lit ? root.theme.accent : tool.subduedForeground
-                }
-                Label {
-                    id: toolName
-                    visible: !tool.bare
-                    text: tool.text
-                    color: tool.lit ? tool.foreground : tool.subduedForeground
-                    font.pixelSize: root.theme.fontCaption
-                }
-            }
-        }
-        ThemedToolTip { theme: root.theme; text: tool.hint.length > 0 ? tool.hint : tool.text; visible: tool.hovered && (tool.hint.length > 0 || tool.bare) }
+        bare: dock.bare
+        cell: dock.cell
     }
-
-    // One choice of how added things look.
-    component StyleGap: Rectangle {
-        Layout.leftMargin: 4
-        Layout.rightMargin: 4
+    component DockGap: Rectangle {
+        Layout.leftMargin: 5
+        Layout.rightMargin: 5
         implicitWidth: 1
-        implicitHeight: 18
-        color: root.theme.viewportToolbarHairline
+        implicitHeight: dock.bare ? 16 : 28
+        color: root.theme.border
     }
 
     component Note: RowLayout {

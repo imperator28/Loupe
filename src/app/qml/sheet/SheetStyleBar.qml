@@ -13,15 +13,18 @@ Rectangle {
     // The room there is. What does not fit is under More.
     property real available: 600
     readonly property var look: edit ? edit.look : ({})
+    // Every tool is as wide as the longest name needs.
+    readonly property int cell: 2 * Math.ceil(([qsTr("Border"), qsTr("Curved"), qsTr("Color"), qsTr("Italic")].reduce((most, name) => Math.max(most, names.advanceWidth(name)), 0) + 10) / 2)
+    FontMetrics { id: names; font.pixelSize: root.theme.fontCaption }
     readonly property bool wanted: look.color !== undefined
-    readonly property bool compact: available < 620
+    readonly property bool compact: available < 690
     // The keyboard goes back to the drawing, or the text being typed.
     signal finished()
 
-    width: row.implicitWidth + 2 * 6
+    width: row.implicitWidth + 2 * 5
     height: row.implicitHeight + 2 * 5
     radius: 9
-    color: theme.viewportToolbarFill
+    color: Qt.alpha(theme.viewportToolbarFill, 1) // no lines of the drawing through it
     border.color: theme.viewportToolbarHairline
     visible: wanted
 
@@ -50,51 +53,46 @@ Rectangle {
     RowLayout {
         id: row
         anchors.centerIn: parent
-        spacing: 2
+        spacing: 1
 
-        Item {
+        Field {
             id: fontSection
             visible: root.look.hasWords === true && !root.compact
-            implicitWidth: 138
-            implicitHeight: 44
+            name: qsTr("Font")
+            implicitWidth: 124
             FontBox { width: parent.width }
-            Caption { text: qsTr("Font") }
         }
-        Gap { visible: fontSection.visible }
-        Item {
+        // Smaller, the size and larger are one control.
+        Field {
             visible: root.look.hasWords === true
-            implicitWidth: sizes.implicitWidth
-            implicitHeight: 44
-            RowLayout {
-                id: sizes
-                spacing: 1
-                SmallButton {
+            Layout.leftMargin: fontSection.visible ? 5 : 0
+            name: qsTr("Size")
+            implicitWidth: 104
+            Rectangle {
+                anchors.fill: parent
+                radius: root.theme.radius2
+                color: root.theme.control
+                border.color: root.theme.border
+            }
+            Row {
+                StepButton {
                     objectName: "styleSmaller"
                     glyph: "styleSmaller"
                     hint: qsTr("Smaller text (Ctrl+Shift+,)")
                     onClicked: root.edit.stepSize(-1)
                 }
                 SizeField {}
-                SmallButton {
+                StepButton {
                     objectName: "styleLarger"
                     glyph: "styleLarger"
                     hint: qsTr("Larger text (Ctrl+Shift+.)")
                     onClicked: root.edit.stepSize(1)
                 }
             }
-            Caption { text: qsTr("Size") }
         }
-        Item {
-            id: faceSection
+        FaceButtons {
             visible: root.look.hasWords === true && !root.compact
-            implicitWidth: faces.implicitWidth
-            implicitHeight: 44
-            RowLayout {
-                id: faces
-                spacing: 1
-                FaceButtons {}
-            }
-            Caption { text: qsTr("Style") }
+            Layout.leftMargin: 4
         }
         Gap { visible: root.look.hasWords === true }
 
@@ -125,6 +123,22 @@ Rectangle {
             value: root.look.stroke ?? "none"
             pane: ColorPane { key: "stroke"; colors: root.edit ? root.edit.colors : []; none: true; lines: root.look.stroke !== "none" }
         }
+        PaneButton {
+            objectName: "styleStart"
+            text: qsTr("Start")
+            hint: qsTr("What is at its first point")
+            visible: root.look.hasCurve === true
+            symbol: EndMark { end: root.look.start ?? "none" }
+            pane: EndPane { key: "start" }
+        }
+        PaneButton {
+            objectName: "styleFinish"
+            text: qsTr("End")
+            hint: qsTr("What is at its last point")
+            visible: root.look.hasCurve === true
+            symbol: EndMark { end: root.look.finish ?? "none"; last: true }
+            pane: EndPane { key: "finish" }
+        }
         BarButton {
             objectName: "styleCurved"
             visible: root.look.hasCurve === true
@@ -144,45 +158,63 @@ Rectangle {
         }
     }
 
-    component Caption: Label {
-        y: 29
-        width: parent.width
-        horizontalAlignment: Text.AlignHCenter
-        color: root.theme.muted
-        font.pixelSize: root.theme.fontCaption
+    // Something to set that is wider than a tool, with its name on the same line as theirs.
+    component Field: Item {
+        property string name
+        default property alias content: box.data
+        implicitHeight: 44
+        Item { id: box; y: 2; width: parent.width; height: 24 }
+        Label {
+            y: 27
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            text: parent.name
+            color: root.theme.muted
+            font.pixelSize: root.theme.fontCaption
+        }
     }
     component Gap: Rectangle {
-        Layout.leftMargin: 4
-        Layout.rightMargin: 4
+        Layout.leftMargin: 5
+        Layout.rightMargin: 5
         implicitWidth: 1
-        implicitHeight: 30
-        color: root.theme.viewportToolbarHairline
+        implicitHeight: 28
+        color: root.theme.border
     }
 
-    component SmallButton: IconButton {
+    component StepButton: ThemedToolButton {
+        id: step
+        property string glyph
         property string hint
-        property bool lit: false
         theme: root.theme
-        checked: lit
-        checkedFill: root.theme.viewportToolbarActive
         // The text being typed keeps the keyboard.
         focusPolicy: Qt.TabFocus
-        iconSize: 18
+        width: 30
+        height: 24
+        padding: 0
+        leftPadding: 0
+        rightPadding: 0
+        topPadding: 0
+        bottomPadding: 0
         Accessible.name: hint
-        ThemedToolTip { theme: root.theme; text: parent.hint; visible: parent.hovered && parent.hint.length > 0 }
+        contentItem: Item {
+            ToolIcon { x: 6; y: 3; width: 18; height: 18; strokeWidth: 1.25; name: step.glyph; color: root.theme.foreground }
+        }
+        ThemedToolTip { theme: root.theme; text: step.hint; visible: step.hovered }
     }
     component FaceButtons: RowLayout {
         spacing: 1
-        SmallButton {
+        BarButton {
             objectName: "styleBold"
             glyph: "styleBold"
+            text: qsTr("Bold")
             hint: qsTr("Bold (Ctrl+B)")
             lit: root.look.bold === true
             onClicked: root.set("bold", !root.look.bold)
         }
-        SmallButton {
+        BarButton {
             objectName: "styleItalic"
             glyph: "styleItalic"
+            text: qsTr("Italic")
             hint: qsTr("Italic (Ctrl+I)")
             lit: root.look.italic === true
             onClicked: root.set("italic", !root.look.italic)
@@ -194,10 +226,14 @@ Rectangle {
         objectName: "styleSize"
         readonly property string current: root.look.size === undefined ? "" : String(Number(root.look.size.toPrecision(3)))
         theme: root.theme
-        implicitWidth: 46
-        implicitHeight: 28
-        leftPadding: 4
-        rightPadding: 4
+        width: 44
+        height: 24
+        leftPadding: 2
+        rightPadding: 2
+        topPadding: 0
+        bottomPadding: 0
+        // The control around it has the frame.
+        background: Rectangle { radius: root.theme.radius1; color: size.activeFocus ? root.theme.surface3 : "transparent"; border.width: size.activeFocus ? 1 : 0; border.color: root.theme.accent }
         horizontalAlignment: TextInput.AlignHCenter
         font.features: { "tnum": 1 }
         selectByMouse: true
@@ -219,7 +255,7 @@ Rectangle {
         objectName: "styleFont"
         readonly property string current: root.look.font ?? ""
         theme: root.theme
-        implicitHeight: 28
+        implicitHeight: 24
         focusPolicy: Qt.NoFocus
         model: [qsTr("Standard")].concat(root.edit ? root.edit.fonts : [])
         Accessible.name: qsTr("Font")
@@ -234,52 +270,9 @@ Rectangle {
         popup.onClosed: root.finished()
     }
 
-    // A symbol with its name underneath, as in the dock.
-    component BarButton: ThemedToolButton {
-        id: button
-        property string glyph
-        property string hint
-        property bool lit: false
-        property string swatch
-        property string value
+    component BarButton: BarTool {
         theme: root.theme
-        checked: lit
-        checkedFill: root.theme.viewportToolbarActive
-        focusPolicy: Qt.TabFocus
-        implicitWidth: Math.max(48, caption.implicitWidth + 10)
-        implicitHeight: 44
-        leftPadding: 0
-        rightPadding: 0
-        topPadding: 0
-        bottomPadding: 0
-        Accessible.name: text
-        contentItem: Item {
-            ToolIcon {
-                visible: button.glyph.length > 0
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: 4
-                width: 20
-                height: 20
-                name: button.glyph
-                color: root.theme.foreground
-            }
-            Swatch {
-                visible: button.swatch.length > 0
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: 4
-                kind: button.swatch
-                value: button.value
-            }
-            Label {
-                id: caption
-                y: 29
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: button.text
-                color: button.lit ? root.theme.foreground : root.theme.muted
-                font.pixelSize: root.theme.fontCaption
-            }
-        }
-        ThemedToolTip { theme: root.theme; text: button.hint; visible: button.hovered && !button.lit && button.hint.length > 0 }
+        cell: root.cell
     }
     // The colour something has now, drawn as what it colours.
     component Swatch: Item {
@@ -287,23 +280,22 @@ Rectangle {
         property string kind
         property string value
         readonly property color shade: value === "none" || value === "" ? root.theme.muted : root.shown(value)
-        width: 20
-        height: 20
+        anchors.fill: parent
         Rectangle {
             visible: swatch.kind === "fill" || swatch.kind === "stroke"
             anchors.fill: parent
             anchors.margins: 1
-            radius: 5
+            radius: 4
             color: swatch.kind === "fill" && swatch.value !== "none" ? swatch.shade : "transparent"
-            border.width: swatch.kind === "stroke" && swatch.value !== "none" ? 3 : 1
-            border.color: swatch.kind === "stroke" ? swatch.shade : root.theme.borderPanel
+            border.width: swatch.kind === "stroke" && swatch.value !== "none" ? 2.5 : 1.25
+            border.color: swatch.kind === "stroke" || swatch.value === "none" ? swatch.shade : root.theme.borderPanel
         }
         // None.
         Rectangle {
             visible: swatch.value === "none"
             anchors.centerIn: parent
-            width: 18
-            height: 1.5
+            width: 17
+            height: 1.25
             rotation: -45
             antialiasing: true
             color: root.theme.muted
@@ -311,20 +303,60 @@ Rectangle {
         Rectangle {
             visible: swatch.kind === "line"
             anchors.centerIn: parent
-            width: 22
-            height: 4
-            radius: 2
+            width: 20
+            height: 3
+            radius: 1.5
             rotation: -45
             antialiasing: true
             color: swatch.shade
         }
-        ToolIcon { visible: swatch.kind === "text"; x: 2; y: -1; width: 16; height: 16; name: "styleLetter"; color: root.theme.foreground }
-        Rectangle { visible: swatch.kind === "text"; x: 1; y: 16; width: 18; height: 4; radius: 1; color: swatch.shade }
+        ToolIcon { visible: swatch.kind === "text"; x: 2; y: -1; width: 14; height: 14; strokeWidth: 1.25; name: "styleLetter"; color: root.theme.muted }
+        Rectangle { visible: swatch.kind === "text"; x: 1; y: 14; width: 16; height: 3; radius: 1; color: swatch.shade }
+    }
+    // An end of a line, and a piece of the line.
+    component EndMark: ToolIcon {
+        property string end
+        property bool last: false
+        width: 18
+        height: 18
+        strokeWidth: 1.25
+        name: "end-" + end
+        color: root.theme.foreground
+        transform: Scale { origin.x: 9; xScale: last ? -1 : 1 }
+    }
+    component EndPane: GridLayout {
+        id: ends
+        property string key
+        columns: 4
+        columnSpacing: 2
+        rowSpacing: 2
+        Repeater {
+            model: [{ end: "none", name: qsTr("None") }, { end: "arrow", name: qsTr("Arrow") }, { end: "open", name: qsTr("Open arrow") }, { end: "bar", name: qsTr("Bar") },
+                    { end: "dot", name: qsTr("Dot") }, { end: "ring", name: qsTr("Circle") }, { end: "square", name: qsTr("Square") }, { end: "diamond", name: qsTr("Diamond") }]
+            delegate: ThemedToolButton {
+                id: choice
+                required property var modelData
+                objectName: "styleEnd-" + modelData.end
+                theme: root.theme
+                focusPolicy: Qt.TabFocus
+                implicitWidth: 40
+                implicitHeight: 32
+                checked: root.look[ends.key] === modelData.end
+                checkedFill: root.theme.viewportToolbarActive
+                Accessible.name: modelData.name
+                onClicked: root.set(ends.key, modelData.end)
+                contentItem: Item { EndMark { anchors.centerIn: parent; end: choice.modelData.end; last: ends.key === "finish" } }
+                ThemedToolTip { theme: root.theme; text: choice.modelData.name; visible: choice.hovered }
+            }
+        }
     }
 
     component PaneButton: BarButton {
         id: opener
         property alias pane: paneLoader.sourceComponent
+        property string swatch
+        property string value
+        Swatch { parent: opener.symbolPlace; visible: opener.swatch.length > 0; kind: opener.swatch; value: opener.value }
         lit: popup.visible
         onClicked: popup.visible ? popup.close() : popup.open()
         onVisibleChanged: if (!visible) popup.close()

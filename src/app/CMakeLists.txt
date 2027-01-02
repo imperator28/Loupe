@@ -291,6 +291,7 @@ qt_add_qml_module(loupe-app
         qml/inspect/CapturePanel.qml
         qml/inspect/CadEdgeMaterial.qml
         qml/inspect/ThemedColorDialog.qml
+        qml/sheet/BarTool.qml
         qml/sheet/SheetHandles.qml
         qml/sheet/SheetStyleBar.qml
         qml/sheet/SheetTag.qml

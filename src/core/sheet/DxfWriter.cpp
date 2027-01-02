@@ -681,7 +681,10 @@ private:
         auto plain = place;
         plain.color = note.color;
         switch (note.kind) {
-        case Note::Kind::Line: path(note, place, nodesOf(note)); break;
+        case Note::Kind::Line:
+            path(note, place, drawnNodesOf(note));
+            ends(note, place, shape);
+            break;
         case Note::Kind::Rectangle:
             if (note.outlined) polyline(note, place, shape.strokes.front(), true, note.dashed);
             break;
@@ -695,7 +698,8 @@ private:
         case Note::Kind::Arrow: {
             const auto nodes = nodesOf(note);
             const auto curved = std::any_of(nodes.begin(), nodes.end(), [](const PathNode& node) { return node.curved(); });
-            if (modern_ && !curved) {
+            // A leader has one tip and nothing else.
+            if (modern_ && !curved && endsOf(note) == std::pair{Note::End::Arrow, Note::End::None}) {
                 start("LEADER", note, plain, note.dashed);
                 subclass("AcDbLeader");
                 put(3, std::string_view(dimensionStyle()));
@@ -710,14 +714,33 @@ private:
                 for (const auto& node : nodes) put(10, node.at);
                 overrides(note);
             } else {
-                path(note, plain, nodes);
-                solid(note, plain, shape.fills.front());
+                path(note, plain, drawnNodesOf(note));
+                ends(note, plain, shape);
             }
             labels(note, place, shape);
             break;
         }
         case Note::Kind::Text: labels(note, place, shape); break;
         case Note::Kind::Dimension: dimension(note, place, shape); break;
+        }
+    }
+    void ends(const Note& note, const Place& place, const NoteShape& shape)
+    {
+        auto solidNote = note;
+        solidNote.fill = note.color;
+        solidNote.fillOpacity = 1;
+        for (auto outline : shape.fills) {
+            if (outline.size() == 3) {
+                solid(note, place, outline);
+                continue;
+            }
+            outline.push_back(outline.front());
+            filled(solidNote, place, std::move(outline));
+        }
+        for (const auto& mark : shape.marks) {
+            const auto closed = mark.size() > 3;
+            if (mark.size() == 2) line(note, place, mark[0], mark[1], false);
+            else polyline(note, place, mark, closed, false);
         }
     }
     void labels(const Note& note, const Place& place, const NoteShape& shape)

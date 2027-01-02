@@ -3691,6 +3691,34 @@ void QmlSmokeTest::whatIsAddedToADrawingHasItsLookInAStripOfItsOwn()
     drag(dot, dot + QPoint(centre.x() > dot.x() ? 20 : -20, centre.y() > dot.y() ? 20 : -20));
     QVERIFY(edit.notes().back().corner > 0);
 
+    // The tools of both bars are in even steps, their symbols on one line.
+    const auto even = [&](const std::initializer_list<const char*> names) {
+        const auto* first = item(*names.begin());
+        for (const auto* name : names) {
+            const auto* one = item(name);
+            if (!one || one->width() != first->width() || one->mapToScene({0, 0}).y() != first->mapToScene({0, 0}).y()) return false;
+        }
+        return first->width() > 30;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(even({"sheetTool-select", "sheetTool-dimension", "sheetTool-text", "sheetTool-rectangle", "sheetRemove", "sheetOriginal", "sheetDone"}), 2000);
+
+    // Each end of a line has a mark of its own.
+    QVERIFY(press(QStringLiteral("sheetTool-line")));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(30, 60));
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(110, 62));
+    QTest::keyClick(&window, Qt::Key_Return);
+    QCOMPARE(edit.notes().size(), std::size_t{3});
+    QTRY_VERIFY_WITH_TIMEOUT(shown("styleFinish") && even({"styleColor", "styleStart", "styleFinish", "styleCurved", "styleMore"}), 2000);
+    QVERIFY(press(QStringLiteral("styleFinish")));
+    QQuickItem* diamond = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((diamond = findItemByObjectName(window.contentItem(), QStringLiteral("styleEnd-diamond"))) != nullptr && diamond->isVisible(), 2000);
+    QTest::qWait(200);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, diamond->mapToScene(diamond->boundingRect().center()).toPoint());
+    QCOMPARE(edit.look().value(QStringLiteral("finish")).toString(), QStringLiteral("diamond"));
+    QCOMPARE(edit.look().value(QStringLiteral("start")).toString(), QStringLiteral("none"));
+    QVERIFY(edit.notes().back().finish == loupe::sheet::Note::End::Diamond);
+    QVERIFY(press(QStringLiteral("styleFinish"))); // closed
+
     // In a narrow window both strips are still inside the drawing's panel.
     workspace->setSize({700, 600});
     QVERIFY(press(QStringLiteral("sheetTool-text")));

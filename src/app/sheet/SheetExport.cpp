@@ -124,6 +124,14 @@ void paint(QPainter& painter, const SheetPrint& print, const Box& region, const 
             painter.fillPath(path, fill);
         }
         paintMesh(painter, noteMesh({note}, print.style, notes), place, scale);
+        // In one piece: triangles would show where they meet.
+        for (const auto& fill : shape.fills) {
+            if (fill.size() < 4) continue;
+            QPainterPath path(place(fill.front()));
+            for (const auto& p : fill) path.lineTo(place(p));
+            path.closeSubpath();
+            painter.fillPath(path, colors(note.color));
+        }
         const auto ink = look.fills && note.filled ? inkOf(note) : note.color;
         for (const auto& label : shape.labels) words(notePiece(label), look.fills && note.filled && ink.kind == Color::Kind::Rgb ? QColor::fromRgb(ink.rgb) : colors(ink));
     }
@@ -216,12 +224,21 @@ Mesh noteMesh(const std::vector<Note>& notes, const NoteStyle& style, const Note
                 for (std::size_t i = 1; i < stroke.size(); ++i) segment(stroke[i - 1], stroke[i], pixels, color);
             }
         }
-        for (const auto& fill : shape.fills)
+        for (const auto& mark : shape.marks)
+            for (std::size_t i = 1; i < mark.size(); ++i) segment(mark[i - 1], mark[i], pixels, ink);
+        for (const auto& fill : shape.fills) {
+            if (fill.size() > 3 && !options.backdrops) continue; // painted whole
+            const auto base = static_cast<std::uint32_t>(mesh.corners.size());
             for (const auto& p : fill) {
                 const auto [x, y] = local(p);
-                mesh.triangles.push_back(static_cast<std::uint32_t>(mesh.corners.size()));
                 mesh.corners.push_back({x, y, 0, 0, 0, 0, 0, 0, ink});
             }
+            for (std::uint32_t i = 2; i < fill.size(); ++i)
+                for (const auto corner : {0u, i - 1, i}) mesh.triangles.push_back(base + corner);
+            // A thin line around it smooths its edges on the screen.
+            if (options.backdrops)
+                for (std::size_t i = 0; i < fill.size(); ++i) segment(fill[i], fill[(i + 1) % fill.size()], 1, ink);
+        }
     }
     return mesh;
 }
