@@ -3622,6 +3622,7 @@ void QmlSmokeTest::whatIsAddedToADrawingHasItsLookInAStripOfItsOwn()
         auto* item = findItemByObjectName(workspace, name);
         if (!item || !item->isVisible() || !item->isEnabled()) return false;
         QCoreApplication::processEvents();
+        window.grabWindow(); // laid out as it is drawn: what shows in the strip moves the rest of it
         QTest::mouseClick(&window, Qt::LeftButton, {}, item->mapToScene({item->width() / 2, item->height() / 2}).toPoint());
         QCoreApplication::processEvents();
         return true;
@@ -3706,7 +3707,6 @@ void QmlSmokeTest::whatIsAddedToADrawingHasItsLookInAStripOfItsOwn()
     };
     edit.set(QStringLiteral("width"), 1054.1516);
     QTRY_VERIFY_WITH_TIMEOUT(fits(QStringLiteral("1054.15")), 2000);
-    window.grabWindow(); // the strip is as wide as it will be
     QVERIFY(press(QStringLiteral("style-width-unit")));
     QQuickItem* inches = nullptr;
     QTRY_VERIFY_WITH_TIMEOUT((inches = findItemByObjectName(window.contentItem(), QStringLiteral("sizesIn-in"))) != nullptr && inches->isVisible() && inches->height() > 10, 2000);
