@@ -16,8 +16,11 @@
 #include <QSet>
 #include <QUrl>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <functional>
+#include <numbers>
 
 #include "app/ApplicationController.h"
 #include "app/DocumentTabs.h"
