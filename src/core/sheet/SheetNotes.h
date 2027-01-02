@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/sheet/SheetDocument.h"
+#include "core/sheet/SheetScene.h"
 
 #include <functional>
 #include <string>
@@ -34,6 +34,7 @@ struct Note final {
     enum class Measure : std::uint8_t { Aligned, Horizontal, Vertical, Radius, Diameter };
     std::uint32_t id{};
     std::uint32_t page{};
+    std::int32_t layer{-1}; // the one it was drawn on; -1 for one of Loupe's own
     Kind kind{Kind::Line};
     Measure measure{Measure::Aligned};
     // A line's ends, opposite corners (before it is turned), a centre and a point on the rim, an
@@ -121,6 +122,24 @@ struct NoteFrame final {
 // A rectangle whose corners bend gradually into its sides, as an app's icon has, instead of
 // starting a circle all at once. Closed; only its four corners when they are sharp.
 [[nodiscard]] std::vector<Vec> roundedOutline(const NoteFrame& frame, double radius);
+// --- its size, in the drawing's units, whatever it is drawn at ---------------------------------
+struct NoteSize final {
+    double width{};  // of a rectangle
+    double height{};
+    double diameter{}; // of a circle
+    double length{};   // of a straight line or an arrow
+    [[nodiscard]] bool any() const { return width > 0 || diameter > 0 || length > 0; }
+};
+// `scale`: how many times its size things are drawn where it is.
+[[nodiscard]] NoteSize sizeOf(const Note& note, double scale);
+// As large as that, from the corner it was begun at, its centre or its first point; what is 0
+// stays as it is.
+[[nodiscard]] Note withSize(Note note, const NoteSize& size, double scale);
+[[nodiscard]] Vec middleOf(const Note& note);
+// Its lines and curves to measure on, after the items of `scene`, one item for each that has any:
+// shapes, lines and arrows. `on` is the page they are on. The notes they belong to, in order.
+[[nodiscard]] std::vector<std::uint32_t> addNotes(Scene& scene, const std::vector<Note>& notes, const Scene& on, const NoteStyle& style);
+
 // --- a line's points ------------------------------------------------------------------------
 // The points of a line or an arrow, two for a straight one.
 [[nodiscard]] std::vector<PathNode> nodesOf(const Note& note);
@@ -147,9 +166,14 @@ struct NoteFrame final {
 [[nodiscard]] double distanceTo(const NoteShape& shape, const NoteStyle& style, Vec at);
 [[nodiscard]] Note moved(Note note, Vec by);
 
-// The file with some entities left out and notes added, on a layer of their own. Every other
-// byte is as it was. `removed` is by entity.
-[[nodiscard]] std::string writeDxf(const Document& document, const std::vector<char>& removed, const std::vector<Note>& notes, const NoteStyle& style);
+// In its layer's colour, when it was given none and is on one.
+[[nodiscard]] Note onLayer(Note note, const Document& document, const LayerEdits& edits);
+// The entities that are gone with the layer they are on, and those of `removed`, by entity.
+[[nodiscard]] std::vector<char> removedWith(const Document& document, const LayerEdits& edits, const std::vector<std::uint32_t>& removed);
+
+// The file with some entities left out, its layers changed, and notes added on a layer of their
+// own or the one they were drawn on. Every other byte is as it was. `removed` is by entity.
+[[nodiscard]] std::string writeDxf(const Document& document, const std::vector<char>& removed, const std::vector<Note>& notes, const NoteStyle& style, const LayerEdits& edits = {});
 inline constexpr std::string_view kNotesLayer = "LOUPE_NOTES";
 
 } // namespace loupe::sheet

@@ -139,6 +139,7 @@ private slots:
     void aDrawingIsShownFlatAndMeasuredWhereItIsClicked();
     void aDrawingIsEditedFromItsToolbar();
     void whatIsAddedToADrawingHasItsLookInAStripOfItsOwn();
+    void aDrawingsLayersAreEditedInTheirList();
     void aDrawingsTabHasNothingOfTheThreeDimensionalTools();
 };
 
@@ -3685,6 +3686,16 @@ void QmlSmokeTest::whatIsAddedToADrawingHasItsLookInAStripOfItsOwn()
     drag(at(20, 20), at(120, 50));
     QCOMPARE(edit.notes().size(), std::size_t{2});
     QVERIFY(!shown("styleFont") && shown("styleStroke"));
+    // Its size, and another typed for it.
+    QTRY_VERIFY_WITH_TIMEOUT(shown("sheetMeasures") && shown("style-width") && shown("style-height") && !shown("style-length"), 2000);
+    QVERIFY(press(QStringLiteral("style-width")));
+    QVERIFY(item("style-width")->hasActiveFocus());
+    for (const auto key : {Qt::Key_9, Qt::Key_0}) QTest::keyClick(&window, key);
+    QTest::keyClick(&window, Qt::Key_Tab);
+    QVERIFY(std::abs(edit.look().value(QStringLiteral("width")).toDouble() - 90) < 1e-9);
+    QVERIFY(item("style-height")->hasActiveFocus());
+    QTest::keyClick(&window, Qt::Key_Escape);
+    edit.undo();
     QTRY_VERIFY_WITH_TIMEOUT(shown("sheetGrip-radius"), 2000);
     const auto dot = item("sheetGrip-radius")->mapToScene({0, 0}).toPoint();
     const auto centre = at(70, 35);
@@ -3727,6 +3738,107 @@ void QmlSmokeTest::whatIsAddedToADrawingHasItsLookInAStripOfItsOwn()
         QTRY_VERIFY2_WITH_TIMEOUT(strip->x() >= 0 && strip->x() + strip->width() <= strip->parentItem()->width(), qPrintable(QStringLiteral("%1: %2 in %3").arg(QLatin1String(name)).arg(strip->width()).arg(strip->parentItem()->width())), 2000);
     }
     QVERIFY(!shown("styleFont"));
+}
+
+void QmlSmokeTest::aDrawingsLayersAreEditedInTheirList()
+{
+    QTemporaryDir cache;
+    loupe::app::ApplicationController controller(QStringLiteral("no-worker"), cache.path());
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/sheet/SheetWorkspace.qml")));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())}}));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* workspace = qobject_cast<QQuickItem*>(object.get());
+    QQuickWindow window;
+    window.resize(1100, 700);
+    workspace->setParentItem(window.contentItem());
+    workspace->setSize({1100, 700});
+    window.show();
+    window.requestActivate();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    controller.openFile(QUrl::fromLocalFile(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf")));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.sheet().ready(), 5000);
+    auto& sheet = controller.sheet();
+    sheet.setPage(0);
+    sheet.setScale(1);
+    auto& edit = sheet.edit();
+    auto* view = workspace->findChild<loupe::app::sheet::SheetView*>(QStringLiteral("sheetView"));
+    QTRY_VERIFY_WITH_TIMEOUT(view->drawn(), 5000);
+    const auto press = [&](const QString& name) {
+        auto* item = findItemByObjectName(workspace, name);
+        if (!item || !item->isVisible() || !item->isEnabled()) return false;
+        QCoreApplication::processEvents();
+        QTest::mouseClick(&window, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
+        QCoreApplication::processEvents();
+        return true;
+    };
+
+    const auto item = [&](const char* name) { return findItemByObjectName(workspace, QLatin1String(name)); };
+    auto& layers = *qobject_cast<loupe::app::sheet::SheetLayers*>(sheet.layersObject());
+    const auto named = [&](const QString& name) {
+        for (int i = 0; i < layers.count(); ++i)
+            if (layers.data(layers.index(i), loupe::app::sheet::SheetLayers::NameRole).toString() == name) return i;
+        return -1;
+    };
+    auto* list = item("sheetLayers");
+    QVERIFY(list != nullptr);
+    const auto row = [&](const int index) {
+        QQuickItem* found = nullptr;
+        QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, found), Q_ARG(int, index));
+        return found;
+    };
+    const auto click = [&](QQuickItem* one, const Qt::KeyboardModifiers keys = {}) {
+        QTest::mouseClick(&window, Qt::LeftButton, keys, one->mapToScene(QPointF(70, one->height() / 2)).toPoint());
+        QCoreApplication::processEvents();
+    };
+    const auto before = layers.count();
+    QVERIFY(!edit.active());
+
+    // A new one has its name typed at once, and what is added goes on it.
+    QVERIFY(press(QStringLiteral("addLayer")));
+    QVERIFY(edit.active());
+    QCOMPARE(layers.count(), before + 1);
+    QQuickItem* field = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((field = item("layerName")) != nullptr && field->hasActiveFocus(), 2000);
+    for (const auto key : {Qt::Key_Q, Qt::Key_C}) QTest::keyClick(&window, key);
+    QTest::keyClick(&window, Qt::Key_Return);
+    QTRY_VERIFY_WITH_TIMEOUT(named(QStringLiteral("qc")) >= 0, 2000);
+    QCOMPARE(layers.drawnOn(), layers.data(layers.index(named(QStringLiteral("qc"))), loupe::app::sheet::SheetLayers::NumberRole).toInt());
+    QTRY_VERIFY_WITH_TIMEOUT(item("layerName") == nullptr, 2000);
+
+    // Two selected, and deleted with the keyboard. Undo brings them back.
+    QTRY_VERIFY_WITH_TIMEOUT(row(named(QStringLiteral("PART"))) != nullptr && row(named(QStringLiteral("qc"))) != nullptr, 2000);
+    click(row(named(QStringLiteral("PART"))));
+    QCOMPARE(list->property("chosen").toList().size(), 1);
+    click(row(named(QStringLiteral("qc"))), Qt::ControlModifier);
+    QCOMPARE(list->property("chosen").toList().size(), 2);
+    QTest::keyClick(&window, Qt::Key_Delete);
+    QCOMPARE(layers.count(), before - 1);
+    QCOMPARE(named(QStringLiteral("PART")), -1);
+    edit.undo();
+    QCOMPARE(layers.count(), before + 1);
+
+    // The eye only hides.
+    QTRY_VERIFY_WITH_TIMEOUT(row(named(QStringLiteral("PART"))) != nullptr, 2000);
+    auto* eye = findItemByObjectName(row(named(QStringLiteral("PART"))), QStringLiteral("layerEye"));
+    QVERIFY(eye != nullptr);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, eye->mapToScene(eye->boundingRect().center()).toPoint());
+    QCOMPARE(layers.hiddenCount(), 1);
+    QVERIFY(named(QStringLiteral("PART")) >= 0);
+
+    // Its colour, from the list beside it.
+    auto* swatch = findItemByObjectName(row(named(QStringLiteral("PART"))), QStringLiteral("layerSwatch"));
+    QVERIFY(swatch != nullptr);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, swatch->mapToScene(swatch->boundingRect().center()).toPoint());
+    QQuickItem* red = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((red = findItemByObjectName(window.contentItem(), QStringLiteral("layerColor-#FF3B30"))) != nullptr && red->isVisible(), 2000);
+    QTest::qWait(200);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, red->mapToScene(red->boundingRect().center()).toPoint());
+    QCOMPARE(layers.data(layers.index(named(QStringLiteral("PART"))), loupe::app::sheet::SheetLayers::ColorRole).toString().toUpper(), QStringLiteral("#FF3B30"));
 }
 
 void QmlSmokeTest::aDrawingsTabHasNothingOfTheThreeDimensionalTools()

@@ -45,6 +45,9 @@ class SheetEdit final : public QObject {
     Q_PROPERTY(QVariantMap typing READ typing NOTIFY typingChanged)
     // While something is made larger, turned or rounded: what it is now, in words.
     Q_PROPERTY(QString readout READ readout NOTIFY drawingChanged)
+    // How large the shape is that is selected, drawn or under the pointer: {text, x, y}, in the
+    // drawing, to go under it; or empty.
+    Q_PROPERTY(QVariantMap measures READ measures NOTIFY drawingChanged)
     // What the pointer snaps to: {kind, point}, or empty.
     Q_PROPERTY(QVariantMap hover READ hover NOTIFY hoverChanged)
 
@@ -55,7 +58,11 @@ public:
     explicit SheetEdit(QObject* parent = nullptr);
 
     void setPage(std::shared_ptr<const loupe::sheet::Scene> scene, loupe::sheet::Shown* shown);
+    // The same page with its layers drawn another way: what is selected stays selected.
+    void setScene(std::shared_ptr<const loupe::sheet::Scene> scene) { scene_ = std::move(scene); }
     void setDecimals(int decimals);
+    void setUnit(const QString& unit);
+    [[nodiscard]] QVariantMap measures() const;
     // Dimensions on this page that were at one scale are at another.
     void rescale(double from, double to);
     void forgetAll();
@@ -81,7 +88,7 @@ public:
     [[nodiscard]] int selectedCount() const { return static_cast<int>(selectedNotes_.size() + selectedEntities_.size()); }
     [[nodiscard]] bool canUndo() const { return !undo_.empty() || !nodes_.empty(); }
     [[nodiscard]] bool canRedo() const { return !redo_.empty(); }
-    [[nodiscard]] bool edited() const { return !now_.notes.empty() || !now_.removed.empty(); }
+    [[nodiscard]] bool edited() const { return !now_.notes.empty() || !now_.removed.empty() || !now_.layers.empty(); }
     [[nodiscard]] bool showOriginal() const noexcept { return showOriginal_; }
     void setShowOriginal(bool original);
     [[nodiscard]] QVariantMap typing() const;
@@ -99,6 +106,20 @@ public:
     // Steps back: out of typing, what is being drawn, the selection, the tool. False when there
     // was nothing to step back from.
     Q_INVOKABLE bool stepBack();
+
+    // --- layers, by number: the file's as it has them, then those added ------------------------
+    using LayerEdit = loupe::sheet::LayerEdit;
+    [[nodiscard]] std::vector<LayerEdit> layers() const;
+    // What of them is to be seen: nothing while the original is shown.
+    [[nodiscard]] loupe::sheet::LayerEdits layersShown() const { return showOriginal_ ? loupe::sheet::LayerEdits{} : now_.layers; }
+    [[nodiscard]] const loupe::sheet::LayerEdits& layerEdits() const { return now_.layers; }
+    void setLayers(std::vector<LayerEdit> layers);
+    void removeLayers(const std::vector<std::uint32_t>& layers);
+    void moveSelectionTo(std::uint32_t layer);
+    void selectLayer(std::uint32_t layer);
+    // Where what is added next goes; -1 for a layer of its own in what is exported.
+    [[nodiscard]] int drawnOn() const;
+    void setDrawnOn(int layer);
 
     // --- the pointer, in the drawing ------------------------------------------------------
     struct Pointer final {
@@ -134,6 +155,8 @@ public:
     // This page's notes as they are now, the one being drawn or moved included.
     [[nodiscard]] std::vector<Note> notesShown() const;
     [[nodiscard]] const std::vector<Note>& notes() const { return now_.notes; }
+    // Those of a page, in their layers' colours, without what is on a hidden one.
+    [[nodiscard]] std::vector<Note> notesOf(std::size_t page) const;
     [[nodiscard]] std::vector<char> removedFlags() const;
     [[nodiscard]] const loupe::sheet::NoteStyle& style() const { return style_; }
     [[nodiscard]] const std::vector<std::uint32_t>& selectedNotes() const { return selectedNotes_; }
@@ -163,6 +186,7 @@ private:
     struct State final {
         std::vector<Note> notes;
         std::vector<std::uint32_t> removed; // entities, in order
+        loupe::sheet::LayerEdits layers;
     };
     struct Spot final {
         Vec at;
@@ -172,6 +196,8 @@ private:
     [[nodiscard]] Vec constrained(Vec from, const Spot& to, bool shift, bool square) const;
     [[nodiscard]] std::optional<std::uint32_t> noteAt(Vec at, double tolerance) const;
     [[nodiscard]] const Note* note(std::uint32_t id) const;
+    [[nodiscard]] bool visible(const Note& note) const;
+    [[nodiscard]] QString written(double value) const;
     void commit(State next);
     void show();
     void apply(const QString& key, const std::function<void(Note&)>& change);
@@ -201,6 +227,7 @@ private:
     std::array<Note, 6> likes_; // how the next of each kind looks
     double baseSize_{2.5};      // height of the drawing's own words on this page
     double sizeFactor_{1};      // times that, for what is added
+    int drawnOn_{-1};
     bool curved_{false};        // lines bend smoothly through their points
     State now_;
     std::vector<State> undo_;
@@ -229,6 +256,7 @@ private:
     Vec gripOffset_;              // from the pointer to where the handle was
     int activeNode_{-1};          // whose handles are shown
     QString readout_;
+    QString unit_;
     QString lastKey_;             // what was set last, and when: a slider is one step to undo
     QElapsedTimer lastSet_;
     bool over_{false};            // the pointer is over something selected

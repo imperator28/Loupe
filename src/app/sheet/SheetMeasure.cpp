@@ -76,6 +76,15 @@ Reading SheetMeasure::read(const Value& value) const
 
 std::optional<SheetMeasure::Pick> SheetMeasure::pickAt(const Vec at, const double tolerance, QString* reason) const
 {
+    auto taken = pickIn(at, tolerance, reason);
+    if (!taken || taken->free || taken->target.kind == Target::Kind::None || taken->target.item < page_->items.size()) return taken;
+    taken->note = ids_[taken->target.item - page_->items.size()];
+    taken->part = taken->target.prim - scene_->items[taken->target.item].first;
+    return taken;
+}
+
+std::optional<SheetMeasure::Pick> SheetMeasure::pickIn(const Vec at, const double tolerance, QString* reason) const
+{
     if (!scene_ || !shown_) return std::nullopt;
     const auto& scene = *scene_;
     const auto asPoint = [&](const Snap& point) {
@@ -159,6 +168,7 @@ QVariantMap SheetMeasure::describe(const Pick& pick) const
 
 void SheetMeasure::hoverAt(const Vec at, const double tolerance)
 {
+    freshen();
     QString reason;
     hovered_ = pickAt(at, tolerance, &reason);
     hover_.clear();
@@ -190,6 +200,7 @@ bool SheetMeasure::same(const Pick& a, const Pick& b)
 void SheetMeasure::clickAt(const Vec at, const double tolerance, const bool additive)
 {
     if (!scene_) return;
+    freshen();
     refusal_.clear();
     text_.clear();
     QString reason;
@@ -207,6 +218,10 @@ void SheetMeasure::clickAt(const Vec at, const double tolerance, const bool addi
             Pick shape;
             shape.region = regionAt(*scene_, *shown_, at);
             shape.target.at = at;
+            if (shape.region.closed && !ids_.empty()) {
+                const auto without = regionAt(*page_, *shown_, at);
+                shape.added = !without.closed || std::abs(without.area - shape.region.area) > 1e-9 * shape.region.area;
+            }
             if (shape.region.closed || !shape.region.gaps.empty()) taken = std::move(shape);
         }
         if (mode_ == kArea && !taken) refusal_ = tr("No closed shape here. Click inside an outline.");
@@ -444,8 +459,11 @@ QVariantList SheetMeasure::pinnedResults() const
 
 void SheetMeasure::setPage(std::shared_ptr<const Scene> scene, const Shown* shown)
 {
-    scene_ = std::move(scene);
+    const auto samePage = page_ && scene && page_->page == scene->page;
+    page_ = std::move(scene);
     shown_ = shown;
+    if (!samePage) picks_.clear();
+    freshen(true);
     // Pins from before a restart, measured again now that their page is here.
     QVariantList later;
     for (const auto& entry : std::exchange(waiting_, {})) {
@@ -466,15 +484,33 @@ void SheetMeasure::setPage(std::shared_ptr<const Scene> scene, const Shown* show
             const auto kind = values.value(QStringLiteral("kind")).toString();
             Pick pick;
             if (kind == QStringLiteral("area")) {
-                pick.region = regionAt(*scene_, *shown_, at);
+                pick.added = values.value(QStringLiteral("added")).toBool();
+                pick.region = regionAt(pick.added ? *scene_ : *page_, *shown_, at);
                 pick.target.at = at;
+            } else if (const auto note = values.value(QStringLiteral("note")).toUInt(); note != 0) {
+                const auto it = std::find(ids_.begin(), ids_.end(), note);
+                const auto part = values.value(QStringLiteral("part")).toUInt();
+                if (it == ids_.end()) continue;
+                const auto item = static_cast<std::uint32_t>(page_->items.size() + static_cast<std::size_t>(it - ids_.begin()));
+                if (part >= scene_->items[item].count) continue;
+                const auto prim = scene_->items[item].first + part;
+                if (kind == QStringLiteral("point")) {
+                    pick.target = targetOf(at, scaleIn(*scene_, scene_->items[item].view));
+                    pick.target.item = item;
+                    pick.target.prim = prim;
+                    pick.snap = static_cast<SnapKind>(std::clamp(values.value(QStringLiteral("snap")).toInt(), 0, static_cast<int>(SnapKind::On)));
+                } else {
+                    pick.target = targetOf(*scene_, Hit{item, prim, at, 0});
+                }
+                pick.note = note;
+                pick.part = part;
             } else if (kind == QStringLiteral("point")) {
                 pick.target = targetOf(at, values.value(QStringLiteral("scale")).toDouble());
                 pick.free = true;
             } else {
                 const auto item = values.value(QStringLiteral("item")).toUInt();
                 const auto prim = values.value(QStringLiteral("prim")).toUInt();
-                if (item >= scene_->items.size() || prim >= scene_->prims.size()) continue;
+                if (item >= page_->items.size() || prim >= page_->prims.size()) continue;
                 pick.target = targetOf(*scene_, Hit{item, prim, at, 0});
             }
             pin.picks.push_back(std::move(pick));
@@ -486,6 +522,108 @@ void SheetMeasure::setPage(std::shared_ptr<const Scene> scene, const Shown* show
     hoverNothing();
     clearPicks();
     emit pinnedChanged();
+}
+
+void SheetMeasure::setScene(std::shared_ptr<const Scene> scene)
+{
+    page_ = std::move(scene);
+    freshen(true);
+}
+
+void SheetMeasure::setAdded(std::function<std::vector<Note>()> added, NoteStyle style)
+{
+    added_ = std::move(added);
+    style_ = std::move(style);
+}
+
+void SheetMeasure::addedChanged()
+{
+    stale_ = true;
+    // Only when something measured may be on it; else when the pointer is next over the page.
+    const auto on = [](const Pick& pick) { return pick.note != 0 || pick.added; };
+    if (std::any_of(picks_.begin(), picks_.end(), on) || std::any_of(pins_.begin(), pins_.end(), [&](const Pin& p) { return std::any_of(p.picks.begin(), p.picks.end(), on); })) freshen();
+}
+
+// Puts what was added and the page together again, and what is measured on that.
+void SheetMeasure::freshen(const bool anyway)
+{
+    if (!stale_ && !anyway) return;
+    stale_ = false;
+    auto notes = page_ && added_ ? added_() : std::vector<Note>{};
+    if (!anyway && notes == addedNow_) return;
+    const auto before = scene_;
+    addedNow_ = std::move(notes);
+    ids_.clear();
+    both_.reset();
+    scene_ = page_;
+    if (!addedNow_.empty()) {
+        both_ = std::make_shared<Scene>(*page_);
+        ids_ = addNotes(*both_, addedNow_, *page_, style_);
+        scene_ = both_;
+    }
+    if (!scene_) return;
+    const auto had = picks_.size();
+    if (before && before->page == scene_->page) std::erase_if(picks_, [&](Pick& pick) { return !follow(pick, *before); });
+    else picks_.clear();
+    auto any = false;
+    std::erase_if(pins_, [&](Pin& pin) {
+        if (pin.scene->page != scene_->page) return false;
+        any = true;
+        const auto old = std::exchange(pin.scene, scene_);
+        if (!std::all_of(pin.picks.begin(), pin.picks.end(), [&](Pick& pick) { return follow(pick, *old); })) return true;
+        pin.outcome = evaluate(*scene_, pin.mode, pin.picks);
+        return !pin.outcome.valid;
+    });
+    hoverNothing();
+    if (had > 0) refresh();
+    if (any) emit pinnedChanged();
+}
+
+// The same place on the same thing as it is now; no, when that is gone.
+bool SheetMeasure::follow(Pick& pick, const Scene& before) const
+{
+    if (pick.added) {
+        pick.region = regionAt(*scene_, *shown_, pick.target.at);
+        return pick.region.closed;
+    }
+    const auto known = pick.free || pick.target.kind == Target::Kind::None;
+    if (known || pick.note == 0) {
+        pick.target.scale = pick.target.kind == Target::Kind::None ? pick.target.scale : known ? scaleAt(*page_, pick.target.at) : scaleIn(*scene_, scene_->items[pick.target.item].view);
+        return true;
+    }
+    const auto it = std::find(ids_.begin(), ids_.end(), pick.note);
+    if (it == ids_.end() || pick.target.prim >= before.prims.size()) return false;
+    const auto item = static_cast<std::uint32_t>(page_->items.size() + static_cast<std::size_t>(it - ids_.begin()));
+    const auto& now = scene_->items[item];
+    if (pick.part >= now.count) return false;
+    const auto index = now.first + pick.part;
+    const auto& was = before.prims[pick.target.prim];
+    const auto& is = scene_->prims[index];
+    if (was.kind != is.kind) return false;
+    auto at = pick.target.at;
+    if (is.kind == Prim::Kind::Line) {
+        const auto d = was.b - was.a;
+        at = is.a + (is.b - is.a) * (dot(at - was.a, d) / std::max(dot(d, d), 1e-300));
+    } else if (is.kind == Prim::Kind::Arc) {
+        const auto size = length(was.u);
+        at = is.a + (at - was.a) * (size > 0 ? length(is.u) / size : 1);
+    } else if (length(at - primStart(before, was)) <= 1e-9 * primLength(before, was)) {
+        at = primStart(*scene_, is);
+    } else if (length(at - primEnd(before, was)) <= 1e-9 * primLength(before, was)) {
+        at = primEnd(*scene_, is);
+    } else {
+        at = nearestOn(*scene_, is, at);
+    }
+    // Where it crosses another is somewhere else once it is moved.
+    if (pick.snap == SnapKind::Intersection && length(at - pick.target.at) > 1e-9 * (now.box.width() + now.box.height())) return false;
+    if (pick.target.kind == Target::Kind::Point) {
+        pick.target = targetOf(at, scaleIn(*scene_, now.view));
+        pick.target.item = item;
+        pick.target.prim = index;
+    } else {
+        pick.target = targetOf(*scene_, Hit{item, index, at, 0});
+    }
+    return true;
 }
 
 void SheetMeasure::setUnit(const QString& unit, const double millimetres, const bool known)
@@ -513,6 +651,10 @@ void SheetMeasure::remeasure()
             pick.target.scale = scale;
         }
     };
+    if (both_) {
+        both_->scale = page_->scale;
+        both_->modelScale = page_->modelScale;
+    }
     if (scene_) again(*scene_, picks_);
     for (auto& pin : pins_) {
         again(*pin.scene, pin.picks);
@@ -531,6 +673,7 @@ QVariantList SheetMeasure::state() const
             QVariantMap map{{QStringLiteral("x"), pick.target.at.x}, {QStringLiteral("y"), pick.target.at.y}};
             if (pick.target.kind == Target::Kind::None) {
                 map[QStringLiteral("kind")] = kArea;
+                map[QStringLiteral("added")] = pick.added;
             } else if (pick.target.kind == Target::Kind::Point) {
                 map[QStringLiteral("kind")] = kPoint;
                 map[QStringLiteral("scale")] = pick.target.scale;
@@ -538,6 +681,11 @@ QVariantList SheetMeasure::state() const
                 map[QStringLiteral("kind")] = kEdge;
                 map[QStringLiteral("item")] = pick.target.item;
                 map[QStringLiteral("prim")] = pick.target.prim;
+            }
+            if (pick.note != 0) {
+                map[QStringLiteral("note")] = pick.note;
+                map[QStringLiteral("part")] = pick.part;
+                map[QStringLiteral("snap")] = static_cast<int>(pick.snap);
             }
             picks.append(map);
         }

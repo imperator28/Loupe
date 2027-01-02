@@ -34,13 +34,18 @@ struct PageScene final {
 struct SheetPrint;
 class SheetController;
 
-// The layers with something on the page shown.
+// The layers with something on the page shown, and those added. What is changed about them is a
+// step of the Edit tool's. Layers are named by number, which stays when rows are sorted anew.
 class SheetLayers final : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY changed)
     Q_PROPERTY(int hiddenCount READ hiddenCount NOTIFY changed)
+    // The lines a layer can be drawn in, by name.
+    Q_PROPERTY(QStringList lines READ lines NOTIFY changed)
+    // The layer things are added to, or -1.
+    Q_PROPERTY(int drawnOn READ drawnOn WRITE setDrawnOn NOTIFY changed)
 public:
-    enum Role { NameRole = Qt::UserRole + 1, ColorRole, ShownRole };
+    enum Role { NameRole = Qt::UserRole + 1, ColorRole, ShownRole, NumberRole, LineRole, FixedRole };
     explicit SheetLayers(SheetController& owner);
     [[nodiscard]] int count() const noexcept { return static_cast<int>(rows_.size()); }
     [[nodiscard]] int hiddenCount() const;
@@ -50,12 +55,31 @@ public:
     Q_INVOKABLE void setShown(int row, bool shown);
     Q_INVOKABLE void showOnly(int row);
     Q_INVOKABLE void showAll();
-    void reset();
+    [[nodiscard]] QStringList lines() const;
+    [[nodiscard]] int drawnOn() const;
+    void setDrawnOn(int layer);
+    // A new one, which things are added to from now on. Its number.
+    Q_INVOKABLE int add();
+    // Why it cannot have that name, or nothing when it has it now.
+    Q_INVOKABLE QString rename(int layer, const QString& name);
+    // "ink" or "#RRGGBB"; of `lines` by its place there.
+    Q_INVOKABLE void setColor(const QVariantList& layers, const QString& color);
+    Q_INVOKABLE void setLine(const QVariantList& layers, int line);
+    // With everything on them, on every page.
+    Q_INVOKABLE void remove(const QVariantList& layers);
+    Q_INVOKABLE void moveSelectionTo(int layer);
+    Q_INVOKABLE void selectOn(int layer);
+    Q_INVOKABLE [[nodiscard]] int rowOf(int layer) const;
+    // `keep`: what is in the list stays in it, even with nothing left on it.
+    void reset(bool keep = false);
 signals:
     void changed();
 
 private:
     void refresh();
+    [[nodiscard]] QString nameOf(std::uint32_t layer) const;
+    [[nodiscard]] std::vector<std::int32_t> lineNumbers() const;
+    void change(const QVariantList& layers, const std::function<void(loupe::sheet::LayerEdit&)>& how);
     SheetController& owner_;
     std::vector<std::uint32_t> rows_; // into Document::layers, by name
 };
@@ -175,6 +199,7 @@ private:
     void finished(const std::shared_ptr<Loaded>& loaded);
     void usePage(int page, std::shared_ptr<PageScene> scene);
     void applyScales();
+    void showLayers();
     void setDecimals();
     [[nodiscard]] SheetPrint print(int page, const std::shared_ptr<const PageScene>& scene) const;
     void run(const QUrl& to, std::function<QString()> work);
@@ -185,6 +210,7 @@ private:
     std::map<int, View> views_;
     SheetLayers layers_{*this};
     loupe::sheet::Shown shown_;
+    loupe::sheet::LayerEdits layersDrawn_; // as `current_` has them
     SheetMeasure measure_;
     SheetEdit edit_;
     std::map<int, double> scales_; // set by the user

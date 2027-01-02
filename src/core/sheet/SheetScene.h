@@ -26,6 +26,7 @@ struct Item final {
     std::int32_t view{-1};  // the viewport it is seen through, in Document::viewports
     bool annotation{false}; // a dimension, leader or text: never the edge of a shape
     bool hatching{false};   // can be selected, but is no edge to measure or snap to
+    bool added{false};      // not the file's: shown whatever its layer is, and seen past its view
     Box box;
 };
 
@@ -47,12 +48,16 @@ struct Scene final {
 };
 
 [[nodiscard]] Scene buildScene(std::shared_ptr<const Document> document, std::size_t page);
+// With its layers changed: the same items in the same order, in other colours and lines.
+[[nodiscard]] Scene buildScene(std::shared_ptr<const Document> document, std::size_t page, const LayerEdits& edits);
 // The page the file was left at.
 [[nodiscard]] Scene buildScene(std::shared_ptr<const Document> document);
 // How many times its size something is drawn: on the page itself (view -1) or through a view.
 [[nodiscard]] double scaleIn(const Scene& scene, std::int32_t view);
 // The same at a place on the page, by the view that is there.
 [[nodiscard]] double scaleAt(const Scene& scene, Vec at);
+// That view itself, or -1.
+[[nodiscard]] std::int32_t viewAt(const Scene& scene, Vec at);
 [[nodiscard]] Box primBox(const Scene& scene, const Prim& prim);
 // A curve's points close enough together that no gap to it exceeds `tolerance`.
 void flatten(const Scene& scene, const Prim& prim, double tolerance, std::vector<Vec>& out);
@@ -64,9 +69,10 @@ void flatten(const Scene& scene, const Prim& prim, double tolerance, std::vector
 struct Shown final {
     std::vector<char> layers;   // by layer, non-zero shown
     std::vector<char> removed;  // by entity, non-zero taken out; may be shorter than the list
+    std::vector<char> gone;     // by layer, non-zero removed with what is on it; may be shorter
     [[nodiscard]] bool has(const Item& item) const
     {
-        return layers[item.layer] && !(item.entity < removed.size() && removed[item.entity]);
+        return item.added || (layers[item.layer] && !(item.layer < gone.size() && gone[item.layer]) && !(item.entity < removed.size() && removed[item.entity]));
     }
 };
 

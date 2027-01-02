@@ -118,6 +118,7 @@ struct Color final {
     enum class Kind : std::uint8_t { ByLayer, ByBlock, Foreground, Rgb };
     Kind kind{Kind::ByLayer};
     std::uint32_t rgb{};
+    bool operator==(const Color& other) const = default;
 };
 
 inline constexpr std::int32_t kByLayer = -1;
@@ -166,7 +167,25 @@ struct Layer final {
 struct Linetype final {
     std::string name;
     std::vector<double> dashes; // positive drawn, negative a gap, 0 a dot
+    bool inFile{false}; // not one of the usual ones that the file does not have
 };
+
+// What was changed about the file's layers. A layer's number is its place in Document::layers,
+// and after those come the ones that were added.
+struct LayerEdit final {
+    std::string name; // UTF-8; empty for as the file has it
+    Color color{Color::Kind::Foreground, 0};
+    std::int32_t linetype{0};
+    bool removed{false}; // with everything on it
+    bool operator==(const LayerEdit& other) const = default;
+};
+struct LayerEdits final {
+    std::vector<LayerEdit> layers;              // all of them, or none when none was changed
+    std::map<std::uint32_t, std::uint32_t> moved; // entity -> the layer it was put on
+    bool operator==(const LayerEdits& other) const = default;
+    [[nodiscard]] bool empty() const { return layers.empty() && moved.empty(); }
+};
+
 struct TextStyle final {
     std::string name;
     std::string font;

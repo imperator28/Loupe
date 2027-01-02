@@ -58,7 +58,7 @@ Scene sceneOf(const std::string& entities)
     REQUIRE(read.ok);
     return buildScene(std::make_shared<const Document>(std::move(read.document)));
 }
-Shown everything(const Scene& scene) { return {std::vector<char>(scene.document->layers.size(), 1), {}}; }
+Shown everything(const Scene& scene) { return {std::vector<char>(scene.document->layers.size(), 1), {}, {}}; }
 Target targetAt(const Scene& scene, const Vec at)
 {
     const auto hit = pick(scene, everything(scene), at, 0.5);

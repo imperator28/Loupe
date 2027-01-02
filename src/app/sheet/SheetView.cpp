@@ -193,7 +193,11 @@ void SheetView::setSheetObject(QObject* sheet)
     sheet_ = controller;
     if (sheet_) {
         connect(sheet_, &SheetController::pageChanged, this, &SheetView::showPage);
-        connect(sheet_, &SheetController::shownChanged, this, &SheetView::rebuild);
+        connect(sheet_, &SheetController::shownChanged, this, [this] {
+            // The same page, perhaps with its layers drawn another way.
+            if (const auto now = sheet_->current(); now && scene_ && now->scene.page == scene_->scene.page && now->scene.document == scene_->scene.document) scene_ = now;
+            rebuild();
+        });
         const auto& measure = sheet_->measure();
         connect(&measure, &SheetMeasure::changed, this, &SheetView::marksMoved);
         connect(&measure, &SheetMeasure::pinnedChanged, this, &SheetView::marksMoved);
@@ -537,16 +541,16 @@ Mesh SheetView::markMesh() const
         path(points, pixels, color);
     };
     const auto disc = [&](const Vec at, const double radius, const std::uint32_t color) { ring(at, radius / 2, radius, color); };
-    const auto outline = [&](const Target& target, const double pixels, const std::uint32_t color) {
+    const auto outline = [&](const Scene& in, const Target& target, const double pixels, const std::uint32_t color) {
         if (target.kind == Target::Kind::Point || target.kind == Target::Kind::None) return;
         std::vector<Vec> points;
-        flatten(scene, scene.prims[target.prim], 0.2 / scale_, points);
+        flatten(in, in.prims[target.prim], 0.2 / scale_, points);
         // Only the part that shows, when far zoomed in on something large.
         if (points.size() < 20'000) path(points, pixels, color);
     };
 
     // A set of picks and what they measure; kept ones thinner, under the one in progress.
-    const auto show = [&](const std::vector<SheetMeasure::Pick>& picks, const Measurement& m, const QColor& color, const bool kept) {
+    const auto show = [&](const Scene& in, const std::vector<SheetMeasure::Pick>& picks, const Measurement& m, const QColor& color, const bool kept) {
         const auto solid = pack(color, 1);
         for (const auto& pick : picks) {
             const auto& region = pick.region;
@@ -567,7 +571,7 @@ Mesh SheetView::markMesh() const
                 line(from, to, 2, solid);
                 ring((from + to) * 0.5, std::max(9.0, length(to - from) * scale_ / 2 + 5), 2, solid);
             }
-            outline(pick.target, kept ? 2 : 3, solid);
+            outline(in, pick.target, kept ? 2 : 3, solid);
             if (pick.target.kind == Target::Kind::Point) disc(pick.target.at, 4, solid);
         }
         if (m.valid && (m.mark == Measurement::Mark::Distance || m.mark == Measurement::Mark::Radius)) {
@@ -669,15 +673,18 @@ Mesh SheetView::markMesh() const
         }
         return mesh;
     }
-    for (const auto* pin : measured.pinsShown()) show(pin->picks, pin->outcome.measurement, pinColors_.value(pin->color, measureColor_).value<QColor>(), true);
-    show(measured.picks(), measured.outcome().measurement, measureColor_, false);
+    for (const auto* pin : measured.pinsShown()) show(*pin->scene, pin->picks, pin->outcome.measurement, pinColors_.value(pin->color, measureColor_).value<QColor>(), true);
+    if (!measured.scene()) return mesh;
+    const auto& on = *measured.scene();
+    show(on, measured.picks(), measured.outcome().measurement, measureColor_, false);
     // What a click would take; the overlay marks the point itself.
     if (const auto& hover = measured.hovered()) {
         const auto& target = hover->target;
-        outline(target, 4, pack(accent_, 0.55));
+        outline(on, target, 4, pack(accent_, 0.55));
         // A circle's centre can be picked too, and nothing else says where it is.
         const auto onIt = target.kind != Target::Kind::Point || hover->snap == SnapKind::On || hover->snap == SnapKind::Middle;
-        if (const auto& prim = scene.prims[target.prim]; onIt && !hover->free && target.kind != Target::Kind::None && prim.kind == Prim::Kind::Arc) {
+        if (onIt && !hover->free && target.kind != Target::Kind::None && on.prims[target.prim].kind == Prim::Kind::Arc) {
+            const auto& prim = on.prims[target.prim];
             const auto arm = 5 / scale_;
             const auto faint = pack(accent_, 0.8);
             line(prim.a - Vec{arm, 0}, prim.a + Vec{arm, 0}, 1.5, faint);

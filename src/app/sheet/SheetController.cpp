@@ -31,10 +31,10 @@ struct Unit final {
 };
 constexpr std::array<Unit, 6> kUnits{{{"mm", 1}, {"cm", 10}, {"m", 1000}, {"in", 25.4}, {"ft", 304.8}, {"µm", 0.001}}};
 
-std::shared_ptr<PageScene> scenePage(const std::shared_ptr<const Document>& document, const int page)
+std::shared_ptr<PageScene> scenePage(const std::shared_ptr<const Document>& document, const int page, const LayerEdits& layers = {})
 {
     auto result = std::make_shared<PageScene>();
-    result->scene = buildScene(document, static_cast<std::size_t>(page));
+    result->scene = buildScene(document, static_cast<std::size_t>(page), layers);
     const auto& scene = result->scene;
     for (std::uint32_t i = 0; i < scene.items.size(); ++i) {
         const auto& item = scene.items[i];
@@ -93,23 +93,39 @@ int SheetLayers::hiddenCount() const
     return static_cast<int>(std::count_if(rows_.begin(), rows_.end(), [this](const auto layer) { return !owner_.shown_.layers[layer]; }));
 }
 
-QHash<int, QByteArray> SheetLayers::roleNames() const { return {{NameRole, "name"}, {ColorRole, "swatch"}, {ShownRole, "shown"}}; }
+QHash<int, QByteArray> SheetLayers::roleNames() const { return {{NameRole, "name"}, {ColorRole, "swatch"}, {ShownRole, "shown"}, {NumberRole, "number"}, {LineRole, "line"}, {FixedRole, "fixed"}}; }
+
+QString SheetLayers::nameOf(const std::uint32_t layer) const
+{
+    const auto& edits = owner_.layersDrawn_.layers;
+    if (layer < edits.size() && !edits[layer].name.empty()) return QString::fromStdString(edits[layer].name);
+    if (layer >= owner_.document_->layers.size()) return {};
+    Text text;
+    text.raw = owner_.document_->layers[layer].name;
+    return plainText(*owner_.document_, text);
+}
 
 QVariant SheetLayers::data(const QModelIndex& index, const int role) const
 {
     if (!index.isValid() || index.row() < 0 || index.row() >= count()) return {};
     const auto number = rows_[static_cast<std::size_t>(index.row())];
-    const auto& layer = owner_.document_->layers[number];
+    const auto& edits = owner_.layersDrawn_.layers;
+    const auto& file = owner_.document_->layers;
+    const auto color = number < edits.size() ? edits[number].color : file[number].color;
     switch (role) {
     case Qt::DisplayRole:
-    case NameRole: {
-        Text text;
-        text.raw = layer.name;
-        return plainText(*owner_.document_, text);
-    }
+    case NameRole: return nameOf(number);
     // None for the colour that is black on white and white on black.
-    case ColorRole: return layer.color.kind == Color::Kind::Rgb ? QColor::fromRgb(layer.color.rgb).name() : QString();
+    case ColorRole: return color.kind == Color::Kind::Rgb ? QColor::fromRgb(color.rgb).name() : QString();
     case ShownRole: return owner_.shown_.layers[number] != 0;
+    case NumberRole: return static_cast<int>(number);
+    case LineRole: {
+        const auto lines = lineNumbers();
+        const auto it = std::find(lines.begin(), lines.end(), number < edits.size() ? edits[number].linetype : file[number].linetype);
+        return it == lines.end() ? 0 : static_cast<int>(it - lines.begin());
+    }
+    // CAD makes these itself, or takes them from another file.
+    case FixedRole: return number == 0 || nameOf(number).compare(QStringLiteral("Defpoints"), Qt::CaseInsensitive) == 0 || nameOf(number).contains(QLatin1Char('|'));
     default: return {};
     }
 }
@@ -142,20 +158,142 @@ void SheetLayers::refresh()
     emit owner_.shownChanged();
 }
 
-void SheetLayers::reset()
+void SheetLayers::reset(const bool keep)
 {
-    beginResetModel();
-    rows_.clear();
+    std::vector<std::uint32_t> rows;
     if (owner_.current_) {
-        std::vector<char> used(owner_.document_->layers.size(), 0);
+        const auto& edits = owner_.layersDrawn_.layers;
+        std::vector<char> used(std::max(owner_.document_->layers.size(), edits.size()), 0);
         for (const auto& item : owner_.current_->scene.items) used[item.layer] = 1;
+        if (keep)
+            for (const auto row : rows_)
+                if (row < used.size()) used[row] = 1;
+        for (auto i = owner_.document_->layers.size(); i < used.size(); ++i) used[i] = 1;
         for (std::uint32_t i = 0; i < used.size(); ++i)
-            if (used[i]) rows_.push_back(i);
-        const auto& layers = owner_.document_->layers;
-        std::stable_sort(rows_.begin(), rows_.end(), [&](const auto a, const auto b) { return layers[a].name < layers[b].name; });
+            if (used[i] && !(i < edits.size() && edits[i].removed)) rows.push_back(i);
+        std::vector<QString> names;
+        for (std::uint32_t i = 0; i < used.size(); ++i) names.push_back(nameOf(i));
+        std::stable_sort(rows.begin(), rows.end(), [&](const auto a, const auto b) { return names[a] < names[b]; });
     }
-    endResetModel();
+    if (keep && rows == rows_) {
+        // The same rows, so that what is open on one of them stays open.
+        if (!rows_.empty()) emit dataChanged(index(0), index(count() - 1));
+    } else {
+        beginResetModel();
+        rows_ = std::move(rows);
+        endResetModel();
+    }
     emit changed();
+}
+
+int SheetLayers::rowOf(const int layer) const
+{
+    const auto it = std::find(rows_.begin(), rows_.end(), static_cast<std::uint32_t>(layer));
+    return it == rows_.end() ? -1 : static_cast<int>(it - rows_.begin());
+}
+
+std::vector<std::int32_t> SheetLayers::lineNumbers() const
+{
+    std::vector<std::int32_t> result{0};
+    if (!owner_.document_) return result;
+    for (std::size_t i = 1; i < owner_.document_->linetypes.size(); ++i)
+        if (!owner_.document_->linetypes[i].dashes.empty()) result.push_back(static_cast<std::int32_t>(i));
+    return result;
+}
+
+QStringList SheetLayers::lines() const
+{
+    QStringList result;
+    for (const auto number : lineNumbers()) {
+        if (number == 0) {
+            result += tr("Continuous");
+            continue;
+        }
+        Text text;
+        text.raw = owner_.document_->linetypes[static_cast<std::size_t>(number)].name;
+        const auto name = plainText(*owner_.document_, text);
+        result += text.raw == "DASHED" ? tr("Dashed") : text.raw == "HIDDEN" ? tr("Hidden") : text.raw == "CENTER" ? tr("Center") : name;
+    }
+    return result;
+}
+
+int SheetLayers::drawnOn() const { return owner_.edit_.drawnOn(); }
+void SheetLayers::setDrawnOn(const int layer)
+{
+    owner_.edit_.setDrawnOn(layer);
+    emit changed();
+}
+
+int SheetLayers::add()
+{
+    if (!owner_.current_) return -1;
+    auto layers = owner_.edit_.layers();
+    const auto taken = [&](const QString& name) {
+        for (std::uint32_t i = 0; i < layers.size(); ++i)
+            if (!layers[i].removed && nameOf(i).compare(name, Qt::CaseInsensitive) == 0) return true;
+        return false;
+    };
+    auto name = tr("New layer");
+    for (int i = 2; taken(name); ++i) name = tr("New layer %1").arg(i);
+    const auto number = static_cast<int>(layers.size());
+    layers.push_back({name.toStdString(), {Color::Kind::Foreground, 0}, 0, false});
+    owner_.edit_.setLayers(std::move(layers));
+    setDrawnOn(number);
+    return number;
+}
+
+QString SheetLayers::rename(const int layer, const QString& to)
+{
+    const auto name = to.trimmed();
+    auto layers = owner_.edit_.layers();
+    if (layer < 0 || layer >= static_cast<int>(layers.size()) || name == nameOf(static_cast<std::uint32_t>(layer))) return {};
+    if (name.isEmpty()) return tr("A layer needs a name.");
+    static const QRegularExpression forbidden(QStringLiteral("[<>/\\\\\":;?*|,=`\\x00-\\x1f]"));
+    if (name.contains(forbidden)) return tr("A layer's name cannot have any of < > / \\ \" : ; ? * | , = `");
+    if (name.size() > 255) return tr("That name is too long.");
+    for (std::uint32_t i = 0; i < layers.size(); ++i)
+        if (static_cast<int>(i) != layer && !layers[i].removed && nameOf(i).compare(name, Qt::CaseInsensitive) == 0) return tr("There is already a layer named %1.").arg(nameOf(i));
+    layers[static_cast<std::size_t>(layer)].name = name.toStdString();
+    owner_.edit_.setLayers(std::move(layers));
+    return {};
+}
+
+void SheetLayers::change(const QVariantList& which, const std::function<void(LayerEdit&)>& how)
+{
+    auto layers = owner_.edit_.layers();
+    for (const auto& one : which)
+        if (const auto i = one.toInt(); i >= 0 && i < static_cast<int>(layers.size())) how(layers[static_cast<std::size_t>(i)]);
+    owner_.edit_.setLayers(std::move(layers));
+}
+
+void SheetLayers::setColor(const QVariantList& layers, const QString& color)
+{
+    const QColor named(color);
+    change(layers, [&](LayerEdit& layer) { layer.color = named.isValid() ? Color{Color::Kind::Rgb, named.rgb() & 0xFFFFFFu} : Color{Color::Kind::Foreground, 0}; });
+}
+
+void SheetLayers::setLine(const QVariantList& layers, const int line)
+{
+    const auto numbers = lineNumbers();
+    if (line < 0 || line >= static_cast<int>(numbers.size())) return;
+    change(layers, [&](LayerEdit& layer) { layer.linetype = numbers[static_cast<std::size_t>(line)]; });
+}
+
+void SheetLayers::remove(const QVariantList& layers)
+{
+    std::vector<std::uint32_t> gone;
+    for (const auto& one : layers)
+        if (const auto row = rowOf(one.toInt()); row >= 0 && !data(index(row), FixedRole).toBool()) gone.push_back(one.toUInt());
+    owner_.edit_.removeLayers(gone);
+}
+
+void SheetLayers::moveSelectionTo(const int layer)
+{
+    if (layer >= 0) owner_.edit_.moveSelectionTo(static_cast<std::uint32_t>(layer));
+}
+void SheetLayers::selectOn(const int layer)
+{
+    if (layer >= 0) owner_.edit_.selectLayer(static_cast<std::uint32_t>(layer));
 }
 
 // --- opening ----------------------------------------------------------------------------------
@@ -176,7 +314,11 @@ SheetController::SheetController(QObject* parent)
         measure_.clearPicks();
         emit shownChanged();
     });
+    connect(&edit_, &SheetEdit::changed, this, &SheetController::showLayers);
     connect(&edit_, &SheetEdit::changed, this, &SheetController::editsChanged);
+    measure_.setAdded([this] { return current_ && !edit_.showOriginal() ? edit_.notesOf(current_->scene.page) : std::vector<Note>{}; }, edit_.style());
+    connect(&edit_, &SheetEdit::changed, &measure_, &SheetMeasure::addedChanged);
+    connect(this, &SheetController::shownChanged, &measure_, &SheetMeasure::addedChanged);
 }
 
 SheetController::~SheetController()
@@ -199,6 +341,7 @@ void SheetController::close()
     scenes_.clear();
     views_.clear();
     shown_ = {};
+    layersDrawn_ = {};
     typedOver_.clear();
     page_ = 0;
     measure_.forgetAll();
@@ -282,16 +425,20 @@ void SheetController::finished(const std::shared_ptr<Loaded>& loaded)
         }
     millimetres_ = unitKnown_ ? factor : unit_ == QStringLiteral("in") ? 25.4 : 1;
     measure_.setUnit(unit_, millimetres_, unitKnown_);
+    edit_.setUnit(unit_);
     setDecimals();
     const auto edits = std::exchange(pendingEdits_, {});
     const auto scales = edits.value(QStringLiteral("scales")).toObject();
     for (auto it = scales.begin(); it != scales.end(); ++it)
         if (it.value().toDouble() > 0) scales_[it.key().toInt()] = it.value().toDouble();
     edit_.fromJson(edits, *document_);
+    const auto layers = edit_.layersShown().layers;
+    shown_.layers.resize(std::max(shown_.layers.size(), layers.size()), 1);
+    const auto keptName = [&](const std::size_t i) { return i < document_->layers.size() ? document_->layers[i].name : layers[i].name; };
     const auto state = std::exchange(pendingState_, {});
     const auto hidden = state.value(QStringLiteral("hidden")).toStringList();
     if (state.contains(QStringLiteral("hidden")))
-        for (std::size_t i = 0; i < document_->layers.size(); ++i) shown_.layers[i] = !hidden.contains(QString::fromStdString(document_->layers[i].name));
+        for (std::size_t i = 0; i < shown_.layers.size(); ++i) shown_.layers[i] = !hidden.contains(QString::fromStdString(keptName(i)));
     if (const auto view = state.value(QStringLiteral("view")).toList(); view.size() == 3)
         views_[loaded->page] = {{view[0].toDouble(), view[1].toDouble()}, view[2].toDouble()};
     measure_.restoreState(state.value(QStringLiteral("pins")).toList());
@@ -299,6 +446,7 @@ void SheetController::finished(const std::shared_ptr<Loaded>& loaded)
     emit pagesChanged();
     emit unitChanged();
     usePage(loaded->page, loaded->scene);
+    showLayers();
     emit opened();
 }
 
@@ -306,8 +454,9 @@ QVariantMap SheetController::state() const
 {
     if (!document_) return pendingState_;
     QStringList hidden;
-    for (std::size_t i = 0; i < document_->layers.size(); ++i)
-        if (!shown_.layers[i]) hidden += QString::fromStdString(document_->layers[i].name);
+    const auto& layers = layersDrawn_.layers;
+    for (std::size_t i = 0; i < shown_.layers.size(); ++i)
+        if (!shown_.layers[i] && (i < document_->layers.size() || i < layers.size())) hidden += QString::fromStdString(i < document_->layers.size() ? document_->layers[i].name : layers[i].name);
     const auto at = view();
     return {{QStringLiteral("page"), page_}, {QStringLiteral("hidden"), hidden}, {QStringLiteral("view"), QVariantList{at.centre.x, at.centre.y, at.scale}},
             {QStringLiteral("pins"), measure_.state()}};
@@ -335,7 +484,7 @@ void SheetController::setPage(const int page)
 {
     if (!document_ || page == page_ || page < 0 || page >= static_cast<int>(document_->pages.size())) return;
     auto& scene = scenes_[page];
-    if (!scene) scene = scenePage(document_, page);
+    if (!scene) scene = scenePage(document_, page, layersDrawn_);
     usePage(page, scene);
 }
 
@@ -357,6 +506,30 @@ void SheetController::usePage(const int page, std::shared_ptr<PageScene> scene)
     measure_.setPage({current_, &current_->scene}, &shown_);
     emit scaleChanged();
     emit pageChanged();
+}
+
+// The page again as its layers are now. Only how things are drawn changes, not what they are or
+// where, so the view, the selection and what is measured stay.
+void SheetController::showLayers()
+{
+    if (!current_) return;
+    auto layers = edit_.layersShown();
+    if (layers == layersDrawn_) return;
+    layersDrawn_ = std::move(layers);
+    shown_.layers.resize(std::max(shown_.layers.size(), layersDrawn_.layers.size()), 1);
+    shown_.gone.clear();
+    for (const auto& layer : layersDrawn_.layers) shown_.gone.push_back(layer.removed ? 1 : 0);
+    auto next = std::make_shared<PageScene>();
+    next->scene = buildScene(document_, static_cast<std::size_t>(page_), layersDrawn_);
+    next->words = current_->words;
+    scenes_.clear();
+    scenes_[page_] = next;
+    current_ = std::move(next);
+    applyScales();
+    edit_.setScene({current_, &current_->scene});
+    measure_.setScene({current_, &current_->scene});
+    layers_.reset(true);
+    emit shownChanged();
 }
 
 SheetController::View SheetController::view() const
@@ -404,6 +577,7 @@ void SheetController::setUnit(const QString& unit)
         millimetres_ = known.millimetres;
         unitKnown_ = true;
         measure_.setUnit(unit_, millimetres_, unitKnown_);
+        edit_.setUnit(unit_);
         setDecimals();
         emit unitChanged();
         emit unitChosen(unit);
@@ -485,9 +659,7 @@ SheetPrint SheetController::print(const int page, const std::shared_ptr<const Pa
     print.shown = shown_;
     print.shown.removed = edit_.showOriginal() ? std::vector<char>{} : edit_.removedFlags();
     print.style = edit_.style();
-    if (!edit_.showOriginal())
-        for (const auto& note : edit_.notes())
-            if (note.page == static_cast<std::uint32_t>(page)) print.notes.push_back(note);
+    if (!edit_.showOriginal()) print.notes = edit_.notesOf(static_cast<std::size_t>(page));
     return print;
 }
 
@@ -524,8 +696,8 @@ void SheetController::exportDxf(const QUrl& to)
 {
     if (!document_) return;
     edit_.settleTyping();
-    run(to, [document = document_, removed = edit_.removedFlags(), notes = edit_.notes(), style = edit_.style(), path = to.toLocalFile()]() -> QString {
-        const auto bytes = writeDxf(*document, removed, notes, style);
+    run(to, [document = document_, removed = edit_.removedFlags(), notes = edit_.notes(), style = edit_.style(), layers = edit_.layerEdits(), path = to.toLocalFile()]() -> QString {
+        const auto bytes = writeDxf(*document, removed, notes, style, layers);
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes.data(), static_cast<qint64>(bytes.size())) != static_cast<qint64>(bytes.size()) || !file.commit())
             return tr("The file could not be written: %1").arg(file.errorString());
@@ -543,11 +715,11 @@ void SheetController::exportPdf(const QUrl& to, const bool allPages, const QStri
         const auto it = scenes_.find(page);
         wanted.emplace_back(page, print(page, it == scenes_.end() ? nullptr : it->second));
     }
-    run(to, [document = document_, wanted = std::move(wanted), paper, unit = millimetres_, path = to.toLocalFile(), title = QFileInfo(path_).completeBaseName()]() -> QString {
+    run(to, [document = document_, wanted = std::move(wanted), layers = layersDrawn_, paper, unit = millimetres_, path = to.toLocalFile(), title = QFileInfo(path_).completeBaseName()]() -> QString {
         std::vector<SheetPrint> pages;
         for (const auto& [number, print] : wanted) {
             pages.push_back(print);
-            if (!pages.back().page) pages.back().page = scenePage(document, number);
+            if (!pages.back().page) pages.back().page = scenePage(document, number, layers);
         }
         return writePdf(path, pages, paper, unit, title);
     });

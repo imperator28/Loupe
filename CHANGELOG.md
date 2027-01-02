@@ -24,6 +24,13 @@
 - **Lines and arrows with as many bends as you click**: drag while you click for a smooth Bézier
   curve, Shift for straight or 45°, double-click to finish. Points and handles can be dragged
   afterwards. Each end can be a filled or open arrow, dot, circle, square, diamond or bar (#57).
+- **Exact sizes for what you add**: a shape shows its width and height, diameter or length in the
+  drawing's units while you draw it and when it is selected. Type a size to set it, from the
+  corner or point you began at. Measure then works on it as on the rest of the drawing, and a
+  result kept in the view follows the shape (#57).
+- **Edit a drawing's layers**: add, rename, recolor, change the line type of and delete one or
+  several, choose which one you add to, and move a selection to another. With undo, and written
+  to the exported DXF (#57).
 - **File > Export as PDF or DXF** for drawings: PDF at true size or fitted to a paper size; DXF
   with everything you did not touch exactly as it was and added dimensions that CAD can edit.
   Capture makes line art on a transparent background (#57).

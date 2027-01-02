@@ -16,6 +16,7 @@ Rectangle {
     // Every tool is as wide as the longest name needs.
     readonly property int cell: 2 * Math.ceil(([qsTr("Border"), qsTr("Curved"), qsTr("Color"), qsTr("Italic")].reduce((most, name) => Math.max(most, names.advanceWidth(name)), 0) + 10) / 2)
     FontMetrics { id: names; font.pixelSize: root.theme.fontCaption }
+    readonly property bool sized: (look.width ?? 0) > 0 || (look.diameter ?? 0) > 0 || (look.length ?? 0) > 0
     readonly property bool wanted: look.color !== undefined
     readonly property bool compact: available < 690
     // The keyboard goes back to the drawing, or the text being typed.
@@ -62,6 +63,13 @@ Rectangle {
             implicitWidth: 124
             FontBox { width: parent.width }
         }
+        // How large a shape is: exact, to compare it with what is under it.
+        LengthField { key: "width"; name: qsTr("Width") }
+        LengthField { key: "height"; name: qsTr("Height"); Layout.leftMargin: 4 }
+        LengthField { key: "diameter"; name: qsTr("Diameter") }
+        LengthField { key: "length"; name: qsTr("Length") }
+        Gap { visible: root.sized }
+
         // Smaller, the size and larger are one control.
         Field {
             visible: root.look.hasWords === true
@@ -248,6 +256,56 @@ Rectangle {
         }
         Keys.onEscapePressed: root.finished()
         ThemedToolTip { theme: root.theme; text: qsTr("Height of the capitals, in drawing units"); visible: size.hovered && !size.activeFocus }
+    }
+
+    component LengthField: Field {
+        id: lengthField
+        property string key
+        readonly property real now: root.look[key] ?? 0
+        readonly property string current: now > 0 ? String(Number(now.toFixed(3))) : ""
+        function use() {
+            if (!input.edited) return
+            input.edited = false
+            const number = Number(input.text.trim().replace(",", "."))
+            if (number > 0) root.set(key, number)
+        }
+        visible: now > 0
+        implicitWidth: 104
+        ThemedTextField {
+            id: input
+            objectName: "style-" + lengthField.key
+            property bool edited: false
+            theme: root.theme
+            width: parent.width
+            height: 24
+            leftPadding: 6
+            rightPadding: unitLabel.implicitWidth + 9
+            topPadding: 0
+            bottomPadding: 0
+            horizontalAlignment: TextInput.AlignRight
+            font.features: { "tnum": 1 }
+            selectByMouse: true
+            inputMethodHints: Qt.ImhFormattedNumbersOnly
+            Accessible.name: lengthField.name
+            text: lengthField.current
+            onTextEdited: edited = true
+            onActiveFocusChanged: {
+                if (activeFocus) { selectAll(); return }
+                lengthField.use()
+                text = Qt.binding(() => lengthField.current)
+            }
+            onAccepted: { lengthField.use(); root.finished() }
+            Keys.onEscapePressed: { edited = false; root.finished() }
+            Label {
+                id: unitLabel
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.look.unit ?? ""
+                color: root.theme.muted
+                font.pixelSize: root.theme.fontCaption
+            }
+        }
     }
 
     component FontBox: ThemedComboBox {

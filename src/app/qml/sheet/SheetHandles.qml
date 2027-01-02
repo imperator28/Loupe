@@ -11,6 +11,8 @@ Item {
     required property var view
     property string readout
     property point pointer
+    // How large a shape is, under it.
+    property var measures: ({})
 
     Repeater {
         // By number: the handles stay while they move.
@@ -48,6 +50,26 @@ Item {
                 // The dot in the middle of a corner's handle, as everywhere else it is a radius.
                 Rectangle { visible: grip.kind === "radius"; anchors.centerIn: parent; width: 2; height: 2; radius: 1; color: root.theme.accent }
             }
+        }
+    }
+
+    Rectangle {
+        objectName: "sheetMeasures"
+        readonly property point at: root.measures.text !== undefined && root.view.revision >= 0 ? root.view.toScreen(root.measures.x, root.measures.y) : Qt.point(0, 0)
+        visible: root.measures.text !== undefined && root.readout.length === 0
+        x: Math.round(at.x - width / 2)
+        y: Math.round(at.y + 12)
+        width: size.implicitWidth + 12
+        height: size.implicitHeight + 6
+        radius: root.theme.radius1
+        color: root.theme.accent
+        Label {
+            id: size
+            anchors.centerIn: parent
+            text: root.measures.text ?? ""
+            color: root.theme.accentForeground
+            font.pixelSize: root.theme.fontCaption
+            font.features: { "tnum": 1 }
         }
     }
 

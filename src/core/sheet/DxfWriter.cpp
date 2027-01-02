@@ -27,9 +27,10 @@ std::string hex(std::uint64_t value)
 
 class Writer final {
 public:
-    Writer(const Document& document, const NoteStyle& style)
+    Writer(const Document& document, const NoteStyle& style, const LayerEdits& edits)
         : d_(document)
         , style_(style)
+        , layers_(edits)
         , modern_(document.version >= 1012)
         , handles_(modern_ || document.marks.handSeedEnd > document.marks.handSeedBegin)
         , end_(document.bytes.find("\r\n") != std::string::npos && document.bytes.find("\r\n") < 400 ? "\r\n" : "\n")
@@ -37,7 +38,7 @@ public:
         std::uint64_t seed = 0;
         const auto& m = d_.marks;
         std::from_chars(d_.bytes.data() + m.handSeedBegin, d_.bytes.data() + m.handSeedEnd, seed, 16);
-        next_ = std::max(seed, d_.highestHandle + 1);
+        next_ = firstFree_ = std::max(seed, d_.highestHandle + 1);
         for (const auto& block : d_.blocks) used_.insert(upper(block.name));
     }
 
@@ -45,20 +46,22 @@ public:
     {
         for (std::size_t i = 0; i < d_.entities.size() && i < removed.size(); ++i)
             if (removed[i] && d_.entities[i].end > d_.entities[i].begin) edit(d_.entities[i].begin, d_.entities[i].end, {});
+        if (!layers_.empty()) changeLayers();
+        if (!edits_.empty()) removeBelongings();
         if (!notes.empty()) {
             tables(notes);
             for (std::size_t p = 0; p < d_.pages.size(); ++p) {
                 const auto& page = d_.pages[p];
                 out_.clear();
                 for (const auto& note : notes)
-                    if (note.page == p) add(note, page);
+                    if (note.page == p) add(onLayer(note, d_, layers_), page);
                 const auto at = page.insertAt > 0 ? page.insertAt : d_.marks.entitiesEnd;
                 if (!out_.empty()) edit(at, at, std::move(out_));
             }
             if (!records_.empty() && d_.marks.blockRecords.end > 0) edit(d_.marks.blockRecords.end, d_.marks.blockRecords.end, std::move(records_));
             if (!blocks_.empty()) edit(d_.marks.blocksEnd, d_.marks.blocksEnd, std::move(blocks_));
-            if (d_.marks.handSeedEnd > d_.marks.handSeedBegin) edit(d_.marks.handSeedBegin, d_.marks.handSeedEnd, hex(next_));
         }
+        if (next_ != firstFree_ && d_.marks.handSeedEnd > d_.marks.handSeedBegin) edit(d_.marks.handSeedBegin, d_.marks.handSeedEnd, hex(next_));
         // What is put in at a place goes before what is taken out from there.
         std::stable_sort(edits_.begin(), edits_.end(), [](const Edit& a, const Edit& b) { return a.begin != b.begin ? a.begin < b.begin : a.end < b.end; });
         std::string result;
@@ -175,9 +178,10 @@ private:
         const auto has = [](const auto& list, const std::string_view name) {
             return std::any_of(list.begin(), list.end(), [&](const auto& item) { return upper(item.name) == name; });
         };
-        if (m.layers.end > 0 && !has(d_.layers, kNotesLayer)) {
+        const auto own = std::any_of(notes.begin(), notes.end(), [](const Note& n) { return n.layer < 0; });
+        if (own && m.layers.end > 0 && !has(d_.layers, kNotesLayer)) {
             out_.clear();
-            layer();
+            layer(kNotesLayer, {Color::Kind::Foreground, 0}, "Continuous");
             edit(m.layers.end, m.layers.end, std::move(out_));
         }
         const auto dashed = std::find_if(notes.begin(), notes.end(), [](const Note& n) { return n.dashed; });
@@ -187,20 +191,7 @@ private:
                 // R12 has no scale for one line, so there the pattern is the first one's.
                 const auto unitLength = modern_ ? 1.0 : dashed->size / d_.linetypeScale;
                 out_.clear();
-                put(0, "LTYPE");
-                handle(m.linetypes.handle);
-                subclass("AcDbSymbolTableRecord");
-                subclass("AcDbLinetypeTableRecord");
-                put(2, "LOUPE_DASHED");
-                put(70, 0);
-                put(3, "Loupe dashed _ _ _ _");
-                put(72, 65);
-                put(73, 2);
-                put(40, 2.0 * unitLength);
-                put(49, 1.2 * unitLength);
-                if (modern_) put(74, 0);
-                put(49, -0.8 * unitLength);
-                if (modern_) put(74, 0);
+                linetypeRecord("LOUPE_DASHED", "Loupe dashed _ _ _ _", {1.2 * unitLength, -0.8 * unitLength});
                 edit(m.linetypes.end, m.linetypes.end, std::move(out_));
             }
         }
@@ -282,7 +273,7 @@ private:
     }
 
     // Like the file's own layer 0, which has the plot style and material that its version asks for.
-    void layer()
+    void layer(const std::string_view name, const Color& color, const std::string_view linetype)
     {
         const auto record = std::string_view(d_.bytes).substr(d_.marks.layerBegin, d_.marks.layerEnd - d_.marks.layerBegin);
         std::size_t at = 0;
@@ -311,15 +302,288 @@ private:
             if (group || number == 420 || number == 430 || number == 440) continue;
             switch (number) {
             case 5: put(5, hex(next_++)); break;
-            case 2: put(2, kNotesLayer); break;
+            case 2: put(2, name); break;
             case 70: put(70, 0); break;
-            case 62: put(62, 7); break;
-            case 6: put(6, "Continuous"); break;
+            case 62: layerColor(color, false); break;
+            case 6: put(6, linetype); break;
             case 370: put(370, -3); break;
             case 290: break;
             default: put(number, value);
             }
         }
+    }
+
+    void layerColor(const Color& color, const bool off)
+    {
+        const auto index = color.kind == Color::Kind::Rgb ? nearestIndex(color.rgb) : 7;
+        put(62, off ? -index : index);
+        if (color.kind == Color::Kind::Rgb && d_.version >= 1018 && indexedColor(index) != color.rgb) put(420, static_cast<int>(color.rgb));
+    }
+
+    // --- the file's layers ------------------------------------------------------------------
+
+    struct At final {
+        int code{};
+        std::uint64_t begin{};
+        std::uint64_t valueBegin{};
+        std::uint64_t valueEnd{};
+        std::uint64_t end{};
+    };
+    // The next pair, by where it is, or none at the end of the file.
+    bool next(std::uint64_t& at, At& pair) const
+    {
+        const auto& bytes = d_.bytes;
+        const auto line = [&](std::uint64_t& begin, std::uint64_t& end) {
+            if (at >= bytes.size()) return false;
+            const auto stop = bytes.find('\n', at);
+            begin = at;
+            end = stop == std::string::npos ? bytes.size() : stop;
+            at = stop == std::string::npos ? bytes.size() : stop + 1;
+            while (end > begin && (bytes[end - 1] == '\r' || bytes[end - 1] == ' ')) --end;
+            return true;
+        };
+        std::uint64_t codeEnd = 0;
+        if (!line(pair.begin, codeEnd)) return false;
+        auto digits = pair.begin;
+        while (digits < codeEnd && (bytes[digits] == ' ' || bytes[digits] == '\t')) ++digits;
+        pair.code = -1;
+        std::from_chars(bytes.data() + digits, bytes.data() + codeEnd, pair.code);
+        if (!line(pair.valueBegin, pair.valueEnd)) return false;
+        pair.end = at;
+        return true;
+    }
+    std::string_view value(const At& pair) const
+    {
+        auto text = std::string_view(d_.bytes).substr(pair.valueBegin, pair.valueEnd - pair.valueBegin);
+        while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
+        return text;
+    }
+    // A layer's name as the file's version can have it.
+    std::string nameOf(const std::uint32_t layer)
+    {
+        if (layer >= layers_.layers.size() || layers_.layers[layer].name.empty()) return layer < d_.layers.size() ? d_.layers[layer].name : "0";
+        if (const auto it = layerNames_.find(layer); it != layerNames_.end()) return it->second;
+        auto name = words(layers_.layers[layer].name, false);
+        if (d_.version < 1015) {
+            name = upper(name);
+            for (auto& c : name)
+                if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '$' || c == '-' || c == '_')) c = '_';
+            name.resize(std::min<std::size_t>(name.size(), 28));
+            const auto base = name;
+            const auto taken = [&] {
+                return std::any_of(d_.layers.begin(), d_.layers.end(), [&](const Layer& other) { return upper(other.name) == name; })
+                    || std::any_of(layerNames_.begin(), layerNames_.end(), [&](const auto& other) { return other.second == name; });
+            };
+            for (int i = 2; taken(); ++i) name = base + "_" + std::to_string(i);
+        }
+        return layerNames_[layer] = name;
+    }
+    // A line type a layer was given, put into the file when it is not there.
+    std::string linetypeOf(const std::int32_t linetype)
+    {
+        const auto index = static_cast<std::size_t>(std::max(0, linetype));
+        if (index == 0 || index >= d_.linetypes.size()) return "Continuous";
+        const auto& line = d_.linetypes[index];
+        if (line.inFile) return line.name;
+        if (d_.marks.linetypes.end == 0) return "Continuous";
+        if (addedLines_.insert(index).second) {
+            auto kept = std::move(out_);
+            out_.clear();
+            linetypeRecord(line.name, line.name, line.dashes);
+            edit(d_.marks.linetypes.end, d_.marks.linetypes.end, std::move(out_));
+            out_ = std::move(kept);
+        }
+        return line.name;
+    }
+    void linetypeRecord(const std::string_view name, const std::string_view description, const std::vector<double>& dashes)
+    {
+        put(0, "LTYPE");
+        handle(d_.marks.linetypes.handle);
+        subclass("AcDbSymbolTableRecord");
+        subclass("AcDbLinetypeTableRecord");
+        put(2, name);
+        put(70, 0);
+        put(3, description);
+        put(72, 65);
+        put(73, static_cast<int>(dashes.size()));
+        double length = 0;
+        for (const auto dash : dashes) length += std::abs(dash);
+        put(40, length);
+        for (const auto dash : dashes) {
+            put(49, dash);
+            if (modern_) put(74, 0);
+        }
+    }
+
+    // Renames, recolours and removes layers wherever the file speaks of them, puts entities on
+    // others, and adds new ones.
+    void changeLayers()
+    {
+        std::map<std::string, std::uint32_t, std::less<>> numbers;
+        for (std::uint32_t i = 0; i < d_.layers.size(); ++i) numbers.emplace(upper(d_.layers[i].name), i);
+        const auto numberOf = [&](const std::string_view name) {
+            const auto it = numbers.find(upper(std::string(name)));
+            return it == numbers.end() ? std::optional<std::uint32_t>{} : it->second;
+        };
+        const auto gone = [&](const std::uint32_t layer) { return layer < layers_.layers.size() && layers_.layers[layer].removed; };
+        const auto renamed = [&](const std::uint32_t layer) { return layer < layers_.layers.size() && !layers_.layers[layer].name.empty(); };
+
+        // In blocks too, which are not among the entities taken out.
+        for (const auto& entity : d_.blockEntities)
+            if (gone(entity.layer) && entity.end > entity.begin) edit(entity.begin, entity.end, {});
+        struct Put final {
+            std::uint64_t begin, end;
+            std::uint32_t from, to;
+        };
+        std::vector<Put> moved;
+        for (const auto& [index, to] : layers_.moved)
+            if (index < d_.entities.size()) moved.push_back({d_.entities[index].begin, d_.entities[index].end, d_.entities[index].layer, to});
+        std::sort(moved.begin(), moved.end(), [](const Put& a, const Put& b) { return a.begin < b.begin; });
+        std::size_t put = 0;
+
+        std::vector<char> written(d_.layers.size(), 0);
+        std::set<std::uint64_t> goneHandles;
+        std::string section;
+        std::string type;
+        std::string table;
+        std::vector<At> record;
+        std::uint64_t at = 0;
+        At pair;
+        while (next(at, pair)) {
+            const auto text = value(pair);
+            if (pair.code == 0) {
+                if (!record.empty()) layerRecord(record, numberOf, written, goneHandles);
+                record.clear();
+                type = text;
+                if (section == "TABLES" && table == "LAYER" && type == "LAYER") record.push_back(pair);
+                continue;
+            }
+            if (pair.code == 2 && type == "SECTION") section = text;
+            if (pair.code == 2 && type == "TABLE") table = text;
+            if (!record.empty()) {
+                record.push_back(pair);
+                continue;
+            }
+            if ((pair.code == 331 || pair.code == 341) && type == "VIEWPORT") {
+                // What a view hides, without the layers that are gone.
+                std::uint64_t handle = 0;
+                std::from_chars(text.data(), text.data() + text.size(), handle, 16);
+                if (goneHandles.contains(handle)) edit(pair.begin, pair.end, {});
+                continue;
+            }
+            if (pair.code != 8 && pair.code != 1003) continue;
+            const auto layer = numberOf(text);
+            if (!layer) continue;
+            auto to = *layer;
+            if (pair.code == 8 && (section == "ENTITIES" || section == "BLOCKS")) {
+                while (put < moved.size() && moved[put].end <= pair.begin) ++put;
+                if (put < moved.size() && moved[put].begin <= pair.begin && moved[put].from == to) to = moved[put].to;
+            }
+            // Lists of layers kept among the objects are left to say what they said.
+            if (section == "OBJECTS" && gone(to)) continue;
+            if (gone(to)) edit(pair.valueBegin, pair.valueEnd, "0");
+            else if (to != *layer || renamed(to)) edit(pair.valueBegin, pair.valueEnd, nameOf(to));
+        }
+        if (d_.marks.layers.end == 0) return;
+        // New ones, and those the file used without having described them.
+        for (std::uint32_t i = 0; i < layers_.layers.size(); ++i) {
+            const auto& now = layers_.layers[i];
+            if (now.removed || (i < d_.layers.size() && (written[i] || (now.color == d_.layers[i].color && now.linetype == d_.layers[i].linetype)))) continue;
+            const auto linetype = linetypeOf(now.linetype);
+            out_.clear();
+            this->layer(nameOf(i), now.color, linetype);
+            edit(d_.marks.layers.end, d_.marks.layers.end, std::move(out_));
+            out_.clear();
+        }
+    }
+    // What is kept among the objects for something that is taken out goes with it.
+    void removeBelongings()
+    {
+        std::set<std::uint64_t> gone;
+        At pair;
+        const auto handleIn = [&] {
+            std::uint64_t handle = 0;
+            const auto text = value(pair);
+            std::from_chars(text.data(), text.data() + text.size(), handle, 16);
+            return handle;
+        };
+        for (const auto& e : edits_) {
+            if (!e.text.empty()) continue;
+            for (auto at = e.begin; at < e.end && next(at, pair);)
+                if (pair.code == 360) gone.insert(handleIn());
+        }
+        gone.erase(0);
+        if (gone.empty()) return;
+        struct Object final {
+            std::uint64_t begin{}, end{}, handle{}, owner{};
+        };
+        std::vector<Object> objects;
+        auto in = false;
+        auto named = false;  // after the name of a section
+        auto within = false; // a group of its own, whose handles are not its owner
+        for (std::uint64_t at = 0; next(at, pair);) {
+            if (pair.code == 0) {
+                named = value(pair) == "SECTION";
+                if (value(pair) == "ENDSEC") in = false;
+                if (!objects.empty() && objects.back().end == 0) objects.back().end = pair.begin;
+                if (in) objects.push_back({pair.begin, 0, 0, 0});
+                within = false;
+            } else if (named && pair.code == 2) {
+                in = value(pair) == "OBJECTS";
+                named = false;
+            } else if (in && !objects.empty()) {
+                auto& object = objects.back();
+                if (pair.code == 102) within = value(pair).starts_with('{');
+                else if (pair.code == 5 && object.handle == 0) object.handle = handleIn();
+                else if (pair.code == 330 && !within && object.owner == 0) object.owner = handleIn();
+            }
+        }
+        // What belongs to those, and to these in turn.
+        for (auto more = true; more;) {
+            more = false;
+            for (const auto& object : objects)
+                if (object.handle != 0 && gone.contains(object.owner)) more |= gone.insert(object.handle).second;
+        }
+        for (const auto& object : objects)
+            if (gone.contains(object.handle) && object.end > object.begin) edit(object.begin, object.end, {});
+    }
+    // One layer as the file describes it.
+    template <typename NumberOf>
+    void layerRecord(const std::vector<At>& record, const NumberOf& numberOf, std::vector<char>& written, std::set<std::uint64_t>& goneHandles)
+    {
+        const auto find = [&](const int code) {
+            return std::find_if(record.begin() + 1, record.end(), [&](const At& pair) { return pair.code == code; });
+        };
+        const auto name = find(2);
+        const auto number = name == record.end() ? std::optional<std::uint32_t>{} : numberOf(value(*name));
+        if (!number || *number >= layers_.layers.size()) return;
+        written[*number] = 1;
+        const auto& now = layers_.layers[*number];
+        const auto& before = d_.layers[*number];
+        if (now.removed) {
+            if (const auto own = find(5); own != record.end()) {
+                std::uint64_t handle = 0;
+                const auto text = value(*own);
+                std::from_chars(text.data(), text.data() + text.size(), handle, 16);
+                if (handle > 0) goneHandles.insert(handle);
+            }
+            edit(record.front().begin, record.back().end, {});
+            return;
+        }
+        if (!now.name.empty()) edit(name->valueBegin, name->valueEnd, nameOf(*number));
+        if (now.linetype != before.linetype) {
+            const auto line = linetypeOf(now.linetype);
+            if (const auto six = find(6); six != record.end()) edit(six->valueBegin, six->valueEnd, line);
+        }
+        if (now.color == before.color) return;
+        out_.clear();
+        layerColor(now.color, before.off);
+        const auto sixtyTwo = find(62);
+        if (sixtyTwo != record.end()) edit(sixtyTwo->begin, sixtyTwo->end, std::move(out_));
+        else edit(name->end, name->end, std::move(out_));
+        out_.clear();
+        for (const auto& pair : record)
+            if (pair.code == 420 || pair.code == 430) edit(pair.begin, pair.end, {});
     }
 
     // --- notes ------------------------------------------------------------------------------
@@ -348,6 +612,11 @@ private:
         bool block{false}; // inside a dimension's own block: the colour is the dimension's
     };
 
+    Color layerColorOf(const std::int32_t layer) const
+    {
+        const auto index = static_cast<std::size_t>(layer);
+        return index < layers_.layers.size() ? layers_.layers[index].color : index < d_.layers.size() ? d_.layers[index].color : Color{Color::Kind::Foreground, 0};
+    }
     void start(const char* type, const Note& note, const Place& place, const bool dashed)
     {
         put(0, type);
@@ -355,7 +624,8 @@ private:
         subclass("AcDbEntity");
         if (place.sheet) put(67, 1);
         if (modern_ && !place.layout.empty()) put(410, place.layout);
-        put(8, kNotesLayer);
+        if (note.layer < 0) put(8, kNotesLayer);
+        else put(8, std::string_view(nameOf(static_cast<std::uint32_t>(note.layer))));
         if (dashed && dashes_) {
             put(6, "LOUPE_DASHED");
             if (modern_) put(48, note.size / d_.linetypeScale);
@@ -365,7 +635,7 @@ private:
             if (d_.version >= 1015) put(370, -2);
             return;
         }
-        if (const auto color = place.color ? *place.color : inkOf(note); color.kind == Color::Kind::Rgb) {
+        if (const auto color = place.color ? *place.color : inkOf(note); color.kind == Color::Kind::Rgb && !(note.layer >= 0 && color == layerColorOf(note.layer))) {
             put(62, nearestIndex(color.rgb));
             if (d_.version >= 1018) put(420, static_cast<int>(color.rgb));
         }
@@ -767,14 +1037,18 @@ private:
 
     const Document& d_;
     const NoteStyle& style_;
+    const LayerEdits& layers_;
     bool modern_;  // R13 and later: object types and owners are written out
     bool handles_;
     std::string_view end_;
     std::uint64_t next_{1};
+    std::uint64_t firstFree_{1};
     std::set<std::string> used_;
     int blockNumber_{0};
     bool dashes_{false};
     std::map<NoteFont, std::string> textStyles_;
+    std::map<std::uint32_t, std::string> layerNames_;
+    std::set<std::size_t> addedLines_;
     std::string out_;
     std::string blocks_;
     std::string records_;
@@ -783,9 +1057,9 @@ private:
 
 } // namespace
 
-std::string writeDxf(const Document& document, const std::vector<char>& removed, const std::vector<Note>& notes, const NoteStyle& style)
+std::string writeDxf(const Document& document, const std::vector<char>& removed, const std::vector<Note>& notes, const NoteStyle& style, const LayerEdits& edits)
 {
-    return Writer(document, style).write(removed, notes);
+    return Writer(document, style, edits).write(removed, notes);
 }
 
 } // namespace loupe::sheet

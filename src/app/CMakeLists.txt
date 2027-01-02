@@ -293,6 +293,7 @@ qt_add_qml_module(loupe-app
         qml/inspect/ThemedColorDialog.qml
         qml/sheet/BarTool.qml
         qml/sheet/SheetHandles.qml
+        qml/sheet/SheetLayerList.qml
         qml/sheet/SheetStyleBar.qml
         qml/sheet/SheetTag.qml
         qml/sheet/SheetWorkspace.qml

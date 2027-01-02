@@ -187,6 +187,7 @@ public:
             else skipSection();
         }
         d_.truncated = any && !finished;
+        usualLinetypes();
         linkBlocks();
         linkPages();
         return any;
@@ -222,6 +223,20 @@ private:
     Affine ocs_;
     bool plainOcs_{true};
     std::string entityType_;
+
+    // The lines every drawing may want, for a file without them: as AutoCAD has them, for inches
+    // or for millimetres.
+    void usualLinetypes()
+    {
+        const auto size = d_.measurement == 0 || d_.insUnits == 1 ? 1.0 : 25.4;
+        const std::array<Linetype, 3> usual{{{"DASHED", {0.5, -0.25}}, {"HIDDEN", {0.25, -0.125}}, {"CENTER", {1.25, -0.25, 0.25, -0.25}}}};
+        for (auto line : usual) {
+            if (linetypeIndex_.contains(line.name)) continue;
+            for (auto& dash : line.dashes) dash *= size;
+            linetypeIndex_.emplace(line.name, static_cast<std::int32_t>(d_.linetypes.size()));
+            d_.linetypes.push_back(std::move(line));
+        }
+    }
 
     // --- sections -------------------------------------------------------------------------
 
@@ -351,6 +366,7 @@ private:
                 item.lineweight = whole(370, kByLayer);
             } else if (type == "LTYPE") {
                 const auto index = static_cast<std::size_t>(std::max(0, linetype(text(2))));
+                d_.linetypes[index].inFile = true;
                 if (index > 0) {
                     d_.linetypes[index].dashes.clear();
                     for (const auto& p : pairs_)

@@ -322,3 +322,121 @@ TEST_CASE("Each end of a line has the mark it was given", "[sheet][notes]")
     REQUIRE(nodes.size() == 2);
     CHECK(std::abs(std::hypot(nodes.front().at.x, nodes.front().at.y) - arrow.size * kNoteArrow * 0.27) < 1e-6);
 }
+
+namespace {
+std::uint32_t layerNamed(const Document& document, const std::string& name)
+{
+    for (std::uint32_t i = 0; i < document.layers.size(); ++i)
+        if (document.layers[i].name == name) return i;
+    return ~0u;
+}
+LayerEdits asRead(const Document& document)
+{
+    LayerEdits edits;
+    for (const auto& layer : document.layers) edits.layers.push_back({{}, layer.color, layer.linetype, false});
+    return edits;
+}
+} // namespace
+
+TEST_CASE("Layers are renamed, recoloured, removed and added, and nothing else changes", "[sheet][layers]")
+{
+    const auto bytes = contents("three-sheets.dxf");
+    const auto document = open(bytes);
+    const auto part = layerNamed(*document, "PART");
+    const auto hidden = layerNamed(*document, "HIDDEN_IN_VIEW");
+    REQUIRE(part < document->layers.size());
+    REQUIRE(hidden < document->layers.size());
+    auto edits = asRead(*document);
+    CHECK(writeDxf(*document, {}, {}, kStyle, edits) == bytes);
+
+    const auto on = [](const Document& d, const std::uint32_t layer) {
+        return std::count_if(d.entities.begin(), d.entities.end(), [&](const Entity& e) { return e.layer == layer; });
+    };
+    edits.layers[part].name = "Housing \xE5\xA4\x96\xE5\xA3\xB3";
+    edits.layers[part].color = {Color::Kind::Rgb, 0x123456};
+    edits.layers[part].linetype = static_cast<std::int32_t>(std::find_if(document->linetypes.begin(), document->linetypes.end(), [](const Linetype& l) { return l.name == "HIDDEN"; }) - document->linetypes.begin());
+    edits.layers[hidden].removed = true;
+    edits.layers.push_back({"Inspection", {Color::Kind::Rgb, 0xFF0000}, 0, false});
+    const auto added = static_cast<std::uint32_t>(edits.layers.size() - 1);
+    std::uint32_t movedEntity = 0;
+    while (document->entities[movedEntity].layer != part) ++movedEntity;
+    edits.moved[movedEntity] = added;
+    Note note;
+    note.b = {10, 0};
+    note.layer = static_cast<std::int32_t>(added);
+    const auto gone = removedWith(*document, edits, {});
+    CHECK(std::count(gone.begin(), gone.end(), 1) == on(*document, hidden));
+
+    const auto after = open(writeDxf(*document, gone, {note}, kStyle, edits));
+    const auto housing = layerNamed(*after, edits.layers[part].name);
+    const auto inspection = layerNamed(*after, "Inspection");
+    REQUIRE(housing < after->layers.size());
+    REQUIRE(inspection < after->layers.size());
+    CHECK(layerNamed(*after, "PART") == ~0u);
+    CHECK(layerNamed(*after, "HIDDEN_IN_VIEW") == ~0u);
+    CHECK(layerNamed(*after, std::string(kNotesLayer)) == ~0u);
+    CHECK(after->layers[housing].color == Color{Color::Kind::Rgb, 0x123456});
+    CHECK(after->linetypes[static_cast<std::size_t>(after->layers[housing].linetype)].name == "HIDDEN");
+    CHECK(after->layers[inspection].color == Color{Color::Kind::Rgb, 0xFF0000});
+    CHECK(on(*after, housing) == on(*document, part) - 1);
+    CHECK(on(*after, inspection) == 2);
+    CHECK(after->entities.size() == document->entities.size() - static_cast<std::size_t>(on(*document, hidden)) + 1);
+    // No view still hides a layer that is not there.
+    for (const auto& view : after->viewports) CHECK(view.hiddenLayerHandles.size() == view.hiddenLayers.size());
+
+    // On the screen the same things in the same order, so what is measured stays measured.
+    const auto was = buildScene(document, 0);
+    const auto now = buildScene(document, 0, edits);
+    REQUIRE(was.items.size() == now.items.size());
+    CHECK(was.prims.size() == now.prims.size());
+    CHECK(std::any_of(now.items.begin(), now.items.end(), [&](const Item& item) { return item.layer == added; }));
+    CHECK(std::any_of(now.items.begin(), now.items.end(), [&](const Item& item) { return item.layer == part && item.color == Color{Color::Kind::Rgb, 0x123456}; }));
+}
+
+TEST_CASE("A shape is set to a size from where it was begun, and has edges to measure", "[sheet][notes]")
+{
+    const auto document = open(contents("three-sheets.dxf"));
+    const auto page = buildScene(document, 0);
+    Note box;
+    box.id = 7;
+    box.kind = Note::Kind::Rectangle;
+    box.a = {100, 50};
+    box.b = {60, 90};
+    box.turn = 0.5;
+    const auto corner = [](const Note& n) { return frameOf(n, kStyle).at(n.a.x < n.b.x ? -1 : 1, n.a.y < n.b.y ? -1 : 1); };
+    const auto sized = withSize(box, {120, 0, 0, 0}, 2);
+    CHECK(sizeOf(sized, 2).width == Catch::Approx(120));
+    CHECK(sizeOf(sized, 2).height == Catch::Approx(20));
+    CHECK(corner(sized).x == Catch::Approx(corner(box).x));
+    CHECK(corner(sized).y == Catch::Approx(corner(box).y));
+    CHECK(sized.b.x < sized.a.x);
+
+    const auto lengths = [&](const Note& note) {
+        auto scene = page;
+        const auto ids = addNotes(scene, {note}, page, kStyle);
+        REQUIRE(ids == std::vector<std::uint32_t>{7});
+        REQUIRE(scene.items.size() == page.items.size() + 1);
+        std::vector<double> lines;
+        double all = 0;
+        for (auto p = scene.items.back().first; p < scene.prims.size(); ++p) {
+            all += primLength(scene, scene.prims[p]);
+            if (scene.prims[p].kind == Prim::Kind::Line) lines.push_back(primLength(scene, scene.prims[p]));
+        }
+        return std::pair{lines, all};
+    };
+    const auto [sharp, around] = lengths(sized);
+    REQUIRE(sharp.size() == 4);
+    CHECK(around == Catch::Approx(2 * (240 + 40)));
+    // Rounded, its sides are still straight, and what is between them is round.
+    auto rounded = sized;
+    rounded.corner = 5;
+    const auto [sides, outline] = lengths(rounded);
+    REQUIRE(sides.size() == 4);
+    CHECK(outline < around);
+    CHECK(outline > around - 4 * 5);
+    Note text;
+    text.kind = Note::Kind::Text;
+    text.text = "words";
+    auto scene = page;
+    CHECK(addNotes(scene, {text}, page, kStyle).empty());
+}

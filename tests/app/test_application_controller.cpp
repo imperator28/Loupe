@@ -49,6 +49,8 @@ private slots:
     void aDrawingIsEditedKeptAndExported();
     void whatIsAddedToADrawingIsShapedByItsHandles();
     void aLineIsBuiltPointByPoint();
+    void aDrawingsLayersAreEditedAndKept();
+    void aShapeIsSetToASizeAndMeasured();
     void aDrawingThatCannotBeReadSaysWhy();
     void exportsTheAssemblyWithoutItsHiddenParts();
     void treeRowsReportHiddenAndPartlyHidden();
@@ -1012,6 +1014,217 @@ void ApplicationControllerTest::whatIsAddedToADrawingIsShapedByItsHandles()
     edit.setTool(QStringLiteral("text"));
     QCOMPARE(look("fill").toString(), QStringLiteral("#FFE58A"));
     edit.setTool(QStringLiteral("select"));
+}
+
+void ApplicationControllerTest::aDrawingsLayersAreEditedAndKept()
+{
+    using Layers = loupe::app::sheet::SheetLayers;
+    QTemporaryDir cache;
+    QTemporaryDir place;
+    const auto file = place.filePath(QStringLiteral("plate.dxf"));
+    QVERIFY(QFile::copy(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf"), file));
+    const auto layersOf = [](loupe::app::sheet::SheetController& sheet) { return qobject_cast<Layers*>(sheet.layersObject()); };
+    const auto named = [](const Layers& layers, const QString& name) {
+        for (int row = 0; row < layers.count(); ++row)
+            if (layers.data(layers.index(row), Layers::NameRole).toString() == name) return layers.data(layers.index(row), Layers::NumberRole).toInt();
+        return -1;
+    };
+    {
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+        controller.openFile(QUrl::fromLocalFile(file));
+        QTRY_VERIFY_WITH_TIMEOUT(controller.documentState() == loupe::app::DocumentState::SheetReady, 10'000);
+        auto& sheet = controller.sheet();
+        auto& edit = sheet.edit();
+        auto& layers = *layersOf(sheet);
+        sheet.setPage(0);
+        edit.setActive(true);
+        const auto part = named(layers, QStringLiteral("PART"));
+        const auto other = named(layers, QStringLiteral("HIDDEN_IN_VIEW"));
+        QVERIFY(part > 0 && other > 0);
+
+        // Names as CAD takes them, each once.
+        QVERIFY(!layers.rename(part, QStringLiteral("a/b")).isEmpty());
+        QVERIFY(!layers.rename(part, QStringLiteral("hidden_in_view")).isEmpty());
+        QVERIFY(!layers.rename(part, QStringLiteral("  ")).isEmpty());
+        QVERIFY(!edit.canUndo());
+        QVERIFY(layers.rename(part, QStringLiteral("Housing")).isEmpty());
+        QCOMPARE(named(layers, QStringLiteral("Housing")), part);
+        layers.setColor({part}, QStringLiteral("#FF3B30"));
+        const auto itemsIn = [&](const int layer) {
+            const auto& items = sheet.current()->scene.items;
+            return std::count_if(items.begin(), items.end(), [&](const auto& item) { return static_cast<int>(item.layer) == layer && sheet.shown().has(item); });
+        };
+        const auto onPart = itemsIn(part);
+        QVERIFY(onPart > 1);
+        for (const auto& item : sheet.current()->scene.items)
+            if (static_cast<int>(item.layer) == part) QCOMPARE(item.color.rgb, 0xFF3B30u);
+
+        // Removed with what is on it, and back.
+        layers.remove({other});
+        QCOMPARE(itemsIn(other), 0);
+        QCOMPARE(named(layers, QStringLiteral("HIDDEN_IN_VIEW")), -1);
+        edit.undo();
+        QVERIFY(itemsIn(other) > 0);
+        QCOMPARE(named(layers, QStringLiteral("HIDDEN_IN_VIEW")), other);
+        edit.redo();
+        // Layer 0 is always there.
+        const auto zero = named(layers, QStringLiteral("0"));
+        if (zero == 0) {
+            layers.remove({0});
+            QCOMPARE(named(layers, QStringLiteral("0")), 0);
+        }
+
+        // A new one is drawn on, and takes what is selected.
+        const auto added = layers.add();
+        QCOMPARE(layers.drawnOn(), added);
+        QVERIFY(layers.rename(added, QStringLiteral("Check")).isEmpty());
+        layers.setColor({added}, QStringLiteral("#007AFF"));
+        edit.setTool(QStringLiteral("rectangle"));
+        clickIn(edit, {20, 300});
+        clickIn(edit, {50, 320});
+        QCOMPARE(edit.notes().size(), std::size_t{1});
+        QCOMPARE(edit.notes().front().layer, added);
+        QCOMPARE(edit.notesShown().front().color.rgb, 0x007AFFu);
+        layers.selectOn(part);
+        QVERIFY(edit.selectedCount() > 0);
+        layers.moveSelectionTo(added);
+        QCOMPARE(itemsIn(part), 0);
+        QCOMPARE(itemsIn(added), onPart);
+        edit.undo();
+        QCOMPARE(itemsIn(part), onPart);
+        // Hidden with its layer.
+        layers.setShown(layers.rowOf(added), false);
+        QVERIFY(edit.notesShown().empty());
+        layers.setShown(layers.rowOf(added), true);
+        // The file as it was, for a look.
+        edit.setShowOriginal(true);
+        QCOMPARE(named(layers, QStringLiteral("PART")), part);
+        edit.setShowOriginal(false);
+        QCOMPARE(named(layers, QStringLiteral("Housing")), part);
+    }
+    // As it was left.
+    loupe::app::ApplicationController again(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+    again.openFile(QUrl::fromLocalFile(file));
+    QTRY_VERIFY_WITH_TIMEOUT(again.documentState() == loupe::app::DocumentState::SheetReady, 10'000);
+    auto& sheet = again.sheet();
+    sheet.setPage(0);
+    auto& layers = *layersOf(sheet);
+    QVERIFY(named(layers, QStringLiteral("Housing")) > 0);
+    QVERIFY(named(layers, QStringLiteral("Check")) > 0);
+    QCOMPARE(named(layers, QStringLiteral("HIDDEN_IN_VIEW")), -1);
+    QCOMPARE(sheet.edit().notes().size(), std::size_t{1});
+    QCOMPARE(sheet.edit().notes().front().layer, named(layers, QStringLiteral("Check")));
+}
+
+void ApplicationControllerTest::aShapeIsSetToASizeAndMeasured()
+{
+    QTemporaryDir cache;
+    QTemporaryDir place;
+    const auto file = place.filePath(QStringLiteral("plate.dxf"));
+    QVERIFY(QFile::copy(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf"), file));
+    const auto close = [](const double a, const double b) { return std::abs(a - b) < 1e-6 * std::max(1.0, std::abs(b)); };
+    QVariantMap view;
+    {
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+        controller.openFile(QUrl::fromLocalFile(file));
+        QTRY_VERIFY_WITH_TIMEOUT(controller.documentState() == loupe::app::DocumentState::SheetReady, 10'000);
+        auto& sheet = controller.sheet();
+        auto& edit = sheet.edit();
+        auto& measure = sheet.measure();
+        sheet.setPage(0);
+        sheet.setScale(1);
+        const auto box = sheet.current()->scene.box;
+        // Well clear of the drawing.
+        const auto x = box.maxX + 1000;
+        const auto y = box.maxY + 1000;
+        edit.setActive(true);
+        edit.setTool(QStringLiteral("rectangle"));
+        QVERIFY(!edit.look().value(QStringLiteral("width")).toBool());
+        clickIn(edit, {x, y});
+        clickIn(edit, {x + 33.3, y - 21.7});
+        const auto look = [&](const char* key) { return edit.look().value(QLatin1String(key)).toDouble(); };
+        QVERIFY(close(look("width"), 33.3) && close(look("height"), 21.7));
+        QCOMPARE(edit.measures().value(QStringLiteral("text")).toString(), QStringLiteral("33.3 × 21.7 ") + edit.look().value(QStringLiteral("unit")).toString());
+
+        // Exactly as large as it is told, from the corner it was begun at.
+        edit.set(QStringLiteral("width"), 120);
+        edit.set(QStringLiteral("height"), 60.25);
+        QVERIFY(close(look("width"), 120) && close(look("height"), 60.25));
+        QVERIFY(close(edit.notes().front().a.x, x) && close(edit.notes().front().a.y, y));
+        QVERIFY(edit.notes().front().b.y < y);
+        edit.set(QStringLiteral("width"), -4);
+        edit.set(QStringLiteral("width"), QStringLiteral("wide"));
+        QVERIFY(close(look("width"), 120));
+        // At the drawing's scale.
+        sheet.setScale(0.5);
+        QVERIFY(close(look("width"), 240));
+        edit.set(QStringLiteral("width"), 120);
+        QVERIFY(close(edit.notes().front().b.x, x + 60));
+        edit.undo();
+        sheet.setScale(1);
+        QVERIFY(close(look("width"), 120));
+
+        // Measured like the rest of the drawing: a side, and what is inside.
+        edit.setActive(false);
+        measure.clickAt({x + 30, y}, 2, false);
+        QCOMPARE(measure.valueText(), QStringLiteral("120 mm"));
+        measure.clearPicks();
+        measure.clickAt({x + 50, y - 20}, 2, false);
+        QCOMPARE(measure.resultText(), QStringLiteral("7230"));
+        measure.clearPicks();
+        // Across it, kept in the view; it follows the shape.
+        measure.clickAt({x, y - 15}, 2, false);
+        measure.clickAt({x + 120, y - 40}, 2, false);
+        QCOMPARE(measure.valueText(), QStringLiteral("120 mm"));
+        measure.pinResult();
+        edit.setActive(true);
+        edit.selectAll();
+        QVERIFY(edit.selectedNotes().size() == 1);
+        edit.setTool(QStringLiteral("select"));
+        clickIn(edit, {x, y - 15});
+        edit.set(QStringLiteral("width"), 90);
+        QCOMPARE(measure.pinnedResults().size(), 1);
+        QCOMPARE(measure.pinnedResults().front().toMap().value(QStringLiteral("text")).toString(), QStringLiteral("90 mm"));
+
+        // A circle by its diameter and a line by its length.
+        edit.setTool(QStringLiteral("circle"));
+        clickIn(edit, {x + 500, y});
+        clickIn(edit, {x + 510, y});
+        edit.set(QStringLiteral("diameter"), 42);
+        QVERIFY(close(look("diameter"), 42) && close(edit.notes().back().a.x, x + 500));
+        edit.setTool(QStringLiteral("line"));
+        clickIn(edit, {x, y + 500});
+        clickIn(edit, {x + 30, y + 540});
+        QVERIFY(edit.stepBack());
+        QVERIFY(close(look("length"), 50));
+        edit.set(QStringLiteral("length"), 100);
+        QVERIFY(close(edit.notes().back().b.x, x + 60) && close(edit.notes().back().b.y, y + 580));
+        edit.setActive(false);
+        measure.clickAt({x + 521, y}, 1, false);
+        QCOMPARE(measure.pickedEntities().size(), 1);
+        measure.setModeName(QStringLiteral("radius"));
+        measure.clickAt({x + 500 + 21 * 0.6, y + 21 * 0.8}, 1, false);
+        QCOMPARE(measure.valueText(), QStringLiteral("42 mm"));
+        // Gone with what it was on.
+        measure.pinResult();
+        QCOMPARE(measure.pinnedResults().size(), 2);
+        edit.undo();
+        edit.undo();
+        edit.undo();
+        QCOMPARE(measure.pinnedResults().size(), 2);
+        edit.undo();
+        QCOMPARE(measure.pinnedResults().size(), 1);
+        view = sheet.state();
+    }
+    // Kept with the file, and measured again.
+    loupe::app::ApplicationController again(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+    again.sheet().restoreState(view);
+    again.openFile(QUrl::fromLocalFile(file));
+    QTRY_VERIFY_WITH_TIMEOUT(again.documentState() == loupe::app::DocumentState::SheetReady, 10'000);
+    again.sheet().setPage(0);
+    QCOMPARE(again.sheet().edit().notes().size(), std::size_t{1});
+    QCOMPARE(again.sheet().measure().pinnedResults().size(), 1);
+    QCOMPARE(again.sheet().measure().pinnedResults().front().toMap().value(QStringLiteral("text")).toString(), QStringLiteral("90 mm"));
 }
 
 void ApplicationControllerTest::aLineIsBuiltPointByPoint()

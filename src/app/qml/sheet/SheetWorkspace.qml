@@ -218,6 +218,15 @@ Item {
                     detail: root.sheet && root.sheet.layers.hiddenCount > 0
                             ? qsTr("%1 hidden").arg(root.sheet.layers.hiddenCount) : root.sheet ? root.sheet.layers.count : ""
                     IconButton {
+                        objectName: "addLayer"
+                        theme: root.theme
+                        glyph: "add"
+                        enabled: root.sheet && root.sheet.ready
+                        Accessible.name: qsTr("Add a layer")
+                        onClicked: layerList.add()
+                        ThemedToolTip { theme: root.theme; text: qsTr("Add a layer"); visible: parent.hovered }
+                    }
+                    IconButton {
                         objectName: "showAllLayers"
                         theme: root.theme
                         glyph: "eye"
@@ -227,76 +236,16 @@ Item {
                         ThemedToolTip { theme: root.theme; text: qsTr("Show all layers"); visible: parent.hovered }
                     }
                 }
-                ListView {
+                SheetLayerList {
                     id: layerList
                     objectName: "sheetLayers"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    model: root.sheet ? root.sheet.layers : null
-                    ScrollIndicator.vertical: ScrollIndicator {}
-                    delegate: ItemDelegate {
-                        id: layerRow
-                        objectName: "sheetLayer"
-                        required property int index
-                        required property string name
-                        required property string swatch
-                        required property bool shown
-                        width: layerList.width
-                        height: root.theme.rowCompact
-                        topPadding: 0
-                        bottomPadding: 0
-                        leftPadding: root.theme.spacing2
-                        rightPadding: 0
-                        Accessible.role: Accessible.CheckBox
-                        Accessible.name: name
-                        Accessible.checked: shown
-                        onClicked: root.sheet.layers.setShown(index, !shown)
-                        contentItem: RowLayout {
-                            spacing: root.theme.spacing2
-                            Rectangle {
-                                implicitWidth: 10
-                                implicitHeight: 10
-                                radius: 2
-                                color: layerRow.swatch.length > 0 ? layerRow.swatch : root.theme.foreground
-                                border.color: root.theme.border
-                                opacity: layerRow.shown ? 1 : 0.35
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                text: layerRow.name
-                                color: layerRow.shown ? root.theme.foreground : root.theme.muted
-                                elide: Text.ElideMiddle
-                            }
-                            ThemedToolButton {
-                                objectName: "onlyLayer"
-                                theme: root.theme
-                                visible: layerRow.hovered && root.sheet.layers.count > 1
-                                implicitHeight: 24
-                                font.pixelSize: root.theme.fontCaption
-                                text: qsTr("Only")
-                                Accessible.name: qsTr("Show only %1").arg(layerRow.name)
-                                onClicked: root.sheet.layers.showOnly(layerRow.index)
-                            }
-                            Item {
-                                implicitWidth: 28
-                                implicitHeight: 28
-                                ToolIcon {
-                                    anchors.centerIn: parent
-                                    width: 16
-                                    height: 16
-                                    visible: !layerRow.shown || layerRow.hovered
-                                    name: layerRow.shown ? "eye" : "hide"
-                                    color: root.theme.muted
-                                }
-                            }
-                        }
-                        background: Rectangle {
-                            radius: root.theme.radius1
-                            color: layerRow.hovered ? root.theme.accentTint : "transparent"
-                        }
-                    }
+                    theme: root.theme
+                    sheet: root.sheet
+                    // Changing a layer is a step of Edit, where it can be undone.
+                    onEditing: if (!root.editing) { root.stopMeasuring(); root.sending = ""; root.edit.active = true }
+                    onSaid: function(text, failed) { notice.say(text, failed) }
                 }
 
                 // The one thing that makes every size wrong, so it is always in sight.
@@ -534,6 +483,7 @@ Item {
                     theme: root.theme
                     view: view
                     readout: root.editing ? root.edit.readout : ""
+                    measures: root.editing ? root.edit.measures : ({})
                     pointer: pointerOverView.point.position
                 }
 
@@ -800,6 +750,7 @@ Item {
                 objectName: "sheetNotice"
                 property string text
                 property bool failed: false
+                function say(words, wrong) { text = words; failed = wrong; noticeTimer.restart() }
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 anchors.margins: root.theme.spacing3

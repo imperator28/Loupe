@@ -237,7 +237,7 @@ bool Note::operator==(const Note& o) const
     return samePath && id == o.id && page == o.page && kind == o.kind && measure == o.measure && same(a, o.a) && same(b, o.b) && same(c, o.c) && scale == o.scale
         && text == o.text && alike(color, o.color) && weight == o.weight && dashed == o.dashed && size == o.size && font == o.font && filled == o.filled && alike(fill, o.fill)
         && fillOpacity == o.fillOpacity && outlined == o.outlined && alike(outline, o.outline) && corner == o.corner && turn == o.turn && align == o.align && wrap == o.wrap
-        && leading == o.leading && margin == o.margin && start == o.start && finish == o.finish;
+        && leading == o.leading && margin == o.margin && start == o.start && finish == o.finish && layer == o.layer;
 }
 
 double dimensionValue(const Note& note)
@@ -475,6 +475,124 @@ double cornerOf(const Note& note, const NoteFrame& frame)
     return std::min(wanted, most);
 }
 
+Vec middleOf(const Note& note) { return note.kind == Note::Kind::Circle ? note.a : (note.a + note.b) * 0.5; }
+
+NoteSize sizeOf(const Note& note, const double scale)
+{
+    NoteSize size;
+    const auto d = note.b - note.a;
+    if (note.kind == Note::Kind::Rectangle) {
+        size.width = std::abs(d.x) / scale;
+        size.height = std::abs(d.y) / scale;
+    } else if (note.kind == Note::Kind::Circle) {
+        size.diameter = 2 * length(d) / scale;
+    } else if ((note.kind == Note::Kind::Line || note.kind == Note::Kind::Arrow) && note.path.empty()) {
+        size.length = length(d) / scale;
+    }
+    return size;
+}
+
+Note withSize(Note note, const NoteSize& size, const double scale)
+{
+    const auto d = note.b - note.a;
+    const auto along = length(d) > 0 ? d * (1 / length(d)) : Vec{1, 0};
+    if (note.kind == Note::Kind::Rectangle) {
+        // It turns about its middle, which moves as it grows: the corner it was begun at does not.
+        const auto corner = [](const Note& n) {
+            const auto centre = (n.a + n.b) * 0.5;
+            const auto out = n.a - centre;
+            return centre + Vec{out.x * std::cos(n.turn) - out.y * std::sin(n.turn), out.x * std::sin(n.turn) + out.y * std::cos(n.turn)};
+        };
+        const auto was = corner(note);
+        if (size.width > 0) note.b.x = note.a.x + std::copysign(size.width * scale, d.x);
+        if (size.height > 0) note.b.y = note.a.y + std::copysign(size.height * scale, d.y);
+        const auto by = was - corner(note);
+        note.a = note.a + by;
+        note.b = note.b + by;
+        note.c = note.b;
+    } else if (note.kind == Note::Kind::Circle && size.diameter > 0) {
+        note.b = note.a + along * (size.diameter * scale / 2);
+    } else if ((note.kind == Note::Kind::Line || note.kind == Note::Kind::Arrow) && note.path.empty() && size.length > 0) {
+        note.b = note.a + along * (size.length * scale);
+    }
+    return note;
+}
+
+std::vector<std::uint32_t> addNotes(Scene& scene, const std::vector<Note>& notes, const Scene& on, const NoteStyle& style)
+{
+    std::vector<std::uint32_t> ids;
+    for (const auto& note : notes) {
+        Item item;
+        item.entity = ~0u;
+        item.added = true;
+        item.first = static_cast<std::uint32_t>(scene.prims.size());
+        const auto line = [&](const Vec a, const Vec b) {
+            Prim prim;
+            prim.a = a;
+            prim.b = b;
+            scene.prims.push_back(prim);
+        };
+        const auto curve = [&](Spline spline) {
+            Prim prim;
+            prim.kind = Prim::Kind::Spline;
+            prim.index = static_cast<std::uint32_t>(scene.splines.size());
+            scene.splines.push_back(std::move(spline));
+            scene.prims.push_back(prim);
+        };
+        if (note.kind == Note::Kind::Circle) {
+            Prim prim;
+            prim.kind = Prim::Kind::Arc;
+            prim.a = note.a;
+            prim.u = {length(note.b - note.a), 0};
+            prim.v = {0, prim.u.x};
+            prim.sweep = 2 * kPi;
+            if (prim.u.x > 0) scene.prims.push_back(prim);
+        } else if (note.kind == Note::Kind::Rectangle) {
+            item.closed = true;
+            const auto frame = frameOf(note, style);
+            const auto outline = roundedOutline(frame, cornerOf(note, frame));
+            // Each corner with as many points as the others, and the sides between them.
+            const auto each = (outline.size() - 1) / 4;
+            for (std::size_t corner = 0; corner < 4 && each > 0; ++corner) {
+                const auto first = corner * each;
+                if (each > 1) {
+                    Spline spline;
+                    spline.degree = 1;
+                    for (std::size_t i = 0; i < each; ++i) {
+                        spline.points.push_back(outline[first + i]);
+                        spline.knots.push_back(static_cast<double>(i));
+                    }
+                    spline.knots.insert(spline.knots.begin(), 0);
+                    spline.knots.push_back(static_cast<double>(each - 1));
+                    curve(std::move(spline));
+                }
+                if (length(outline[first + each] - outline[first + each - 1]) > 1e-9 * (frame.width + frame.height)) line(outline[first + each - 1], outline[first + each]);
+            }
+        } else if (note.kind == Note::Kind::Line || note.kind == Note::Kind::Arrow) {
+            const auto nodes = nodesOf(note);
+            for (std::size_t i = 1; i < nodes.size(); ++i) {
+                const auto& from = nodes[i - 1];
+                const auto& to = nodes[i];
+                if (length(from.out) == 0 && length(to.in) == 0) {
+                    if (length(to.at - from.at) > 0) line(from.at, to.at);
+                    continue;
+                }
+                curve({3, {0, 0, 0, 0, 1, 1, 1, 1}, {from.at, from.at + from.out, to.at + to.in, to.at}, {}});
+            }
+            // What points at something is not its edge.
+            item.annotation = note.kind == Note::Kind::Arrow || note.dashed;
+        }
+        item.count = static_cast<std::uint32_t>(scene.prims.size()) - item.first;
+        if (item.count == 0) continue;
+        for (auto p = item.first; p < item.first + item.count; ++p) item.box.add(primBox(scene, scene.prims[p]));
+        item.view = viewAt(on, middleOf(note));
+        scene.box.add(item.box);
+        scene.items.push_back(item);
+        ids.push_back(note.id);
+    }
+    return ids;
+}
+
 std::vector<Vec> roundedOutline(const NoteFrame& frame, const double radius)
 {
     std::vector<Vec> line;
@@ -536,6 +654,34 @@ Color inkOf(const Note& note)
     if (!words || !note.filled || note.fillOpacity < 0.5 || note.color.kind == Color::Kind::Rgb || note.fill.kind != Color::Kind::Rgb) return note.color;
     const auto part = [&](const int shift) { return std::pow(static_cast<double>(note.fill.rgb >> shift & 0xFF) / 255, 2.2); };
     return {Color::Kind::Rgb, 0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0) > 0.4 ? 0x1D1D1Fu : 0xFFFFFFu};
+}
+
+Note onLayer(Note note, const Document& document, const LayerEdits& edits)
+{
+    if (note.layer < 0) return note;
+    const auto index = static_cast<std::size_t>(note.layer);
+    const auto color = index < edits.layers.size() ? edits.layers[index].color : index < document.layers.size() ? document.layers[index].color : Color{Color::Kind::Foreground, 0};
+    if (note.color.kind != Color::Kind::Rgb) note.color = color;
+    if (note.outline.kind != Color::Kind::Rgb) note.outline = color;
+    return note;
+}
+
+std::vector<char> removedWith(const Document& document, const LayerEdits& edits, const std::vector<std::uint32_t>& removed)
+{
+    const auto gone = [&](const std::uint32_t layer) { return layer < edits.layers.size() && edits.layers[layer].removed; };
+    const auto any = std::any_of(edits.layers.begin(), edits.layers.end(), [](const LayerEdit& layer) { return layer.removed; });
+    if (removed.empty() && !any) return {};
+    std::vector<char> flags(document.entities.size(), 0);
+    for (const auto entity : removed)
+        if (entity < flags.size()) flags[entity] = 1;
+    if (!any) return flags;
+    for (std::uint32_t i = 0; i < flags.size(); ++i) {
+        // A view on a sheet is no drawing on its layer.
+        if (document.entities[i].type == "VIEWPORT") continue;
+        const auto it = edits.moved.find(i);
+        if (gone(it == edits.moved.end() ? document.entities[i].layer : it->second)) flags[i] = 1;
+    }
+    return flags;
 }
 
 NoteShape shapeOf(const Note& note, const NoteStyle& style)

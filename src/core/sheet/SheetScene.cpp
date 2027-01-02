@@ -17,13 +17,15 @@ struct Inherited final {
     std::int32_t linetype{0};
     std::int32_t lineweight{kByLayer};
     std::uint32_t layer{};
+    std::uint32_t fileLayer{};
 };
 
 class Builder final {
 public:
-    Builder(Scene& scene, const Document& document)
+    Builder(Scene& scene, const Document& document, const LayerEdits& edits)
         : s_(scene)
         , d_(document)
+        , edits_(edits)
     {
     }
     void run()
@@ -43,7 +45,7 @@ public:
         s_.entityBoxes.resize(d_.entities.size());
         for (const auto& item : s_.items) s_.entityBoxes[item.entity].add(item.box);
         for (const auto& item : s_.items)
-            if (!d_.layers[item.layer].frozen) s_.box.add(item.box);
+            if (item.layer >= d_.layers.size() || !d_.layers[item.layer].frozen) s_.box.add(item.box);
         if (!s_.box.valid())
             for (const auto& item : s_.items) s_.box.add(item.box);
     }
@@ -51,6 +53,7 @@ public:
 private:
     Scene& s_;
     const Document& d_;
+    const LayerEdits& edits_;
     std::uint32_t entity_{};
     std::int32_t view_{-1};
     bool annotation_{false};
@@ -72,16 +75,25 @@ private:
             return;
         }
         // Layer 0 in a block is the layer the block is on.
-        const auto layer = depth > 0 && entity.layer == 0 ? from.layer : entity.layer;
-        const auto& layerStyle = d_.layers[layer];
+        auto layer = depth > 0 && entity.layer == 0 ? from.layer : entity.layer;
+        // A view hides what the file has on a layer, wherever it was put since.
+        const auto fileLayer = depth > 0 && entity.layer == 0 ? from.fileLayer : entity.layer;
+        if (depth == 0 && !edits_.moved.empty())
+            if (const auto it = edits_.moved.find(entity_); it != edits_.moved.end()) layer = it->second;
+        auto layerStyle = layer < d_.layers.size() ? d_.layers[layer] : Layer{};
+        if (layer < edits_.layers.size()) {
+            layerStyle.color = edits_.layers[layer].color;
+            layerStyle.linetype = edits_.layers[layer].linetype;
+        }
         Inherited own;
         own.layer = layer;
+        own.fileLayer = fileLayer;
         own.color = entity.color.kind == Color::Kind::ByLayer ? layerStyle.color : entity.color.kind == Color::Kind::ByBlock ? from.color : entity.color;
         own.linetype = entity.linetype == kByLayer ? layerStyle.linetype : entity.linetype == kByBlock ? from.linetype : entity.linetype;
         own.lineweight = entity.lineweight == kByLayer ? layerStyle.lineweight : entity.lineweight == kByBlock ? from.lineweight : entity.lineweight;
 
         const auto* view = view_ >= 0 ? &d_.viewports[static_cast<std::size_t>(view_)] : nullptr;
-        if (view && std::find(view->hiddenLayers.begin(), view->hiddenLayers.end(), layer) != view->hiddenLayers.end()) return;
+        if (view && std::find(view->hiddenLayers.begin(), view->hiddenLayers.end(), fileLayer) != view->hiddenLayers.end()) return;
 
         Item item;
         item.entity = entity_;
@@ -263,14 +275,16 @@ Scene buildScene(std::shared_ptr<const Document> document)
     return buildScene(std::move(document), page);
 }
 
-Scene buildScene(std::shared_ptr<const Document> document, const std::size_t page)
+Scene buildScene(std::shared_ptr<const Document> document, const std::size_t page) { return buildScene(std::move(document), page, {}); }
+
+Scene buildScene(std::shared_ptr<const Document> document, const std::size_t page, const LayerEdits& edits)
 {
     Scene scene;
     scene.document = document;
     scene.page = page;
     scene.scale = document->pages[page].scale;
     if (document->pages.front().model) scene.modelScale = document->pages.front().scale;
-    Builder(scene, *document).run();
+    Builder(scene, *document, edits).run();
     return scene;
 }
 
@@ -521,7 +535,7 @@ void clipTriangles(std::vector<Vec>& triangles, const Box& box)
 // Whether a point is in the window an item is seen through.
 bool seenAt(const Scene& scene, const Item& item, Vec at)
 {
-    return item.view < 0 || scene.document->viewports[static_cast<std::size_t>(item.view)].window.contains(at);
+    return item.view < 0 || item.added || scene.document->viewports[static_cast<std::size_t>(item.view)].window.contains(at);
 }
 
 double scaleOf(const Scene& scene, std::uint32_t item) { return scaleIn(scene, item < scene.items.size() ? scene.items[item].view : -1); }
@@ -533,13 +547,15 @@ double scaleIn(const Scene& scene, const std::int32_t view)
     return view < 0 ? scene.scale : scene.document->viewports[static_cast<std::size_t>(view)].scale * scene.modelScale;
 }
 
-double scaleAt(const Scene& scene, const Vec at)
+std::int32_t viewAt(const Scene& scene, const Vec at)
 {
     std::int32_t view = -1;
     for (const auto& item : scene.items)
         if (item.view >= 0 && item.view != view && scene.document->viewports[static_cast<std::size_t>(item.view)].window.contains(at)) view = item.view;
-    return scaleIn(scene, view);
+    return view;
 }
+
+double scaleAt(const Scene& scene, const Vec at) { return scaleIn(scene, viewAt(scene, at)); }
 
 Mesh buildMesh(const Scene& scene, const Shown& shown, const MeshOptions& options)
 {

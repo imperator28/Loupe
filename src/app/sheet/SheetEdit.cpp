@@ -146,6 +146,7 @@ constexpr std::array<Vec, 4> kCorners{Vec{-1, 1}, Vec{1, 1}, Vec{1, -1}, Vec{-1,
 constexpr std::array<Vec, 4> kSides{Vec{0, 1}, Vec{1, 0}, Vec{0, -1}, Vec{-1, 0}};
 
 constexpr std::array<const char*, 9> kEnds{"", "none", "arrow", "open", "dot", "ring", "square", "diamond", "bar"};
+bool isSize(const QString& key) { return key == QStringLiteral("width") || key == QStringLiteral("height") || key == QStringLiteral("diameter") || key == QStringLiteral("length"); }
 QString nameOf(const Note::End end) { return QString::fromLatin1(kEnds[static_cast<std::size_t>(end)]); }
 Note::End endFrom(const QString& name)
 {
@@ -186,6 +187,51 @@ void SheetEdit::setDecimals(const int decimals)
     emit drawingChanged();
 }
 
+void SheetEdit::setUnit(const QString& unit)
+{
+    unit_ = unit;
+    emit lookChanged();
+    emit drawingChanged();
+}
+
+// Without zeros that say nothing.
+QString SheetEdit::written(const double value) const
+{
+    auto text = QLocale::c().toString(value, 'f', style_.decimals);
+    if (text.contains(QLatin1Char('.')))
+        while (text.endsWith(QLatin1Char('0')) || text.endsWith(QLatin1Char('.'))) {
+            const auto point = text.endsWith(QLatin1Char('.'));
+            text.chop(1);
+            if (point) break;
+        }
+    return text;
+}
+
+QVariantMap SheetEdit::measures() const
+{
+    if (!active_ || !scene_ || typed_ || showOriginal_ || band_) return {};
+    std::optional<Note> shape;
+    if (draft_ && isBox(draft_->kind)) shape = draft_;
+    else if (!draft_) {
+        shape = gripped();
+        if (!shape && hoveredNote_ && selectedNotes_.empty())
+            if (const auto* one = note(*hoveredNote_)) shape = *one;
+    }
+    if (!shape) return {};
+    const auto size = sizeOf(*shape, scaleAt(*scene_, middleOf(*shape)));
+    if (!size.any()) return {};
+    const auto text = size.diameter > 0 ? QStringLiteral("Ø ") + written(size.diameter) : size.length > 0 ? written(size.length) : written(size.width) + QStringLiteral(" × ") + written(size.height);
+    // Under the lowest of it.
+    Vec at = middleOf(*shape);
+    if (hasFrame(*shape)) {
+        const auto frame = frameOf(*shape, style_);
+        for (const auto& c : kCorners) at.y = std::min(at.y, frame.at(c.x, c.y).y);
+    } else {
+        at.y = std::min(shape->a.y, shape->b.y);
+    }
+    return {{QStringLiteral("text"), text + QLatin1Char(' ') + unit_}, {QStringLiteral("x"), at.x}, {QStringLiteral("y"), at.y}};
+}
+
 void SheetEdit::rescale(const double from, const double to)
 {
     if (!scene_) return;
@@ -220,6 +266,7 @@ void SheetEdit::forgetAll()
 {
     if (std::exchange(typed_, std::nullopt)) emit typingChanged();
     now_ = {};
+    drawnOn_ = -1;
     undo_.clear();
     redo_.clear();
     showOriginal_ = false;
@@ -238,18 +285,109 @@ void SheetEdit::show()
     emit removedChanged();
 }
 
-std::vector<char> SheetEdit::removedFlags() const
+std::vector<char> SheetEdit::removedFlags() const { return scene_ ? removedWith(*scene_->document, now_.layers, now_.removed) : std::vector<char>{}; }
+
+// --- layers -------------------------------------------------------------------------------------
+
+std::vector<LayerEdit> SheetEdit::layers() const
 {
-    if (now_.removed.empty() || !scene_) return {};
-    std::vector<char> flags(scene_->document->entities.size(), 0);
-    for (const auto entity : now_.removed)
-        if (entity < flags.size()) flags[entity] = 1;
-    return flags;
+    if (!now_.layers.layers.empty() || !scene_) return now_.layers.layers;
+    std::vector<LayerEdit> result;
+    for (const auto& layer : scene_->document->layers) result.push_back({{}, layer.color, layer.linetype, false});
+    return result;
+}
+
+void SheetEdit::setLayers(std::vector<LayerEdit> layers)
+{
+    if (!scene_) return;
+    finishLine();
+    settleTyping();
+    auto next = now_;
+    next.layers.layers = std::move(layers);
+    // None when they are as the file has them.
+    const auto& file = scene_->document->layers;
+    const auto& now = next.layers.layers;
+    if (now.size() == file.size() && std::equal(now.begin(), now.end(), file.begin(), [](const LayerEdit& a, const loupe::sheet::Layer& b) { return a == LayerEdit{{}, b.color, b.linetype, false}; }))
+        next.layers.layers.clear();
+    commit(std::move(next));
+}
+
+void SheetEdit::removeLayers(const std::vector<std::uint32_t>& gone)
+{
+    if (!scene_ || gone.empty()) return;
+    finishLine();
+    settleTyping();
+    auto next = now_;
+    next.layers.layers = layers();
+    for (const auto layer : gone)
+        if (layer > 0 && layer < next.layers.layers.size()) next.layers.layers[layer].removed = true;
+    std::erase_if(next.notes, [&](const Note& n) { return n.layer > 0 && holds(gone, static_cast<std::uint32_t>(n.layer)); });
+    select({}, {});
+    leave();
+    commit(std::move(next));
+}
+
+void SheetEdit::moveSelectionTo(const std::uint32_t layer)
+{
+    if (!scene_ || selectedCount() == 0 || layer >= layers().size()) return;
+    settleTyping();
+    auto next = now_;
+    for (auto& note : next.notes)
+        if (holds(selectedNotes_, note.id)) note.layer = static_cast<std::int32_t>(layer);
+    for (const auto entity : selectedEntities_) {
+        if (scene_->document->entities[entity].layer == layer) next.layers.moved.erase(entity);
+        else next.layers.moved[entity] = layer;
+    }
+    commit(std::move(next));
+}
+
+void SheetEdit::selectLayer(const std::uint32_t layer)
+{
+    if (!scene_ || !shown_) return;
+    setTool(kSelect);
+    std::vector<std::uint32_t> notes;
+    for (const auto& note : now_.notes)
+        if (note.page == scene_->page && note.layer == static_cast<std::int32_t>(layer) && visible(note)) notes.push_back(note.id);
+    std::vector<std::uint32_t> entities;
+    for (const auto& item : scene_->items)
+        if (item.layer == layer && item.view < 0 && shown_->has(item)) entities.push_back(item.entity);
+    std::sort(entities.begin(), entities.end());
+    entities.erase(std::unique(entities.begin(), entities.end()), entities.end());
+    select(std::move(notes), std::move(entities));
+}
+
+int SheetEdit::drawnOn() const
+{
+    const auto now = layers();
+    return drawnOn_ >= 0 && drawnOn_ < static_cast<int>(now.size()) && !now[static_cast<std::size_t>(drawnOn_)].removed ? drawnOn_ : -1;
+}
+
+void SheetEdit::setDrawnOn(const int layer)
+{
+    if (drawnOn_ == layer) return;
+    drawnOn_ = layer;
+    emit changed();
+}
+
+bool SheetEdit::visible(const Note& note) const
+{
+    if (note.layer < 0 || !shown_) return true;
+    const auto layer = static_cast<std::size_t>(note.layer);
+    return layer >= shown_->layers.size() || shown_->layers[layer] != 0;
+}
+
+std::vector<Note> SheetEdit::notesOf(const std::size_t page) const
+{
+    std::vector<Note> result;
+    if (!scene_) return result;
+    for (const auto& note : now_.notes)
+        if (note.page == page && visible(note)) result.push_back(onLayer(note, *scene_->document, now_.layers));
+    return result;
 }
 
 void SheetEdit::commit(State next)
 {
-    if (next.notes == now_.notes && next.removed == now_.removed) return;
+    if (next.notes == now_.notes && next.removed == now_.removed && next.layers == now_.layers) return;
     undo_.push_back(std::move(now_));
     if (undo_.size() > kMostSteps) undo_.erase(undo_.begin());
     redo_.clear();
@@ -446,7 +584,12 @@ QVariantMap SheetEdit::look() const
                                                                                             : std::find_if(line.path.begin(), line.path.end(), [](const PathNode& node) { return node.curved(); });
         curved = n != line.path.end() && n->curved();
     }
-    return {{QStringLiteral("hasWords"), any(hasWords)}, {QStringLiteral("hasFill"), any(filling)}, {QStringLiteral("hasStroke"), any(boxed)}, {QStringLiteral("hasColor"), any(inked)},
+    // Sizes to set, of one shape or of several that are alike.
+    NoteSize size;
+    if (scene_ && !typed_ && !selectedNotes_.empty() && selectedEntities_.empty() && std::all_of(of.begin(), of.end(), [&](const Note* n) { return n->kind == of.front()->kind; }))
+        size = sizeOf(*of.front(), scaleAt(*scene_, middleOf(*of.front())));
+    return {{QStringLiteral("width"), size.width}, {QStringLiteral("height"), size.height}, {QStringLiteral("diameter"), size.diameter}, {QStringLiteral("length"), size.length},
+            {QStringLiteral("unit"), unit_}, {QStringLiteral("hasWords"), any(hasWords)}, {QStringLiteral("hasFill"), any(filling)}, {QStringLiteral("hasStroke"), any(boxed)}, {QStringLiteral("hasColor"), any(inked)},
             {QStringLiteral("hasAlign"), any(text)}, {QStringLiteral("hasCorner"), any(cornered)}, {QStringLiteral("hasTurn"), any(cornered) && placed}, {QStringLiteral("hasCurve"), any(isLine)},
             {QStringLiteral("hasOrder"), !selectedNotes_.empty() && !typed_},
             // A line's weight goes with its colour, a box's with its border.
@@ -475,7 +618,7 @@ void SheetEdit::apply(const QString& key, const std::function<void(Note&)>& chan
         if (before && key == QStringLiteral("turn")) note = moved(note, before->centre - frameOf(note, style_).centre);
     };
     // What is set is how the next of its kind looks too, but for what belongs to this one.
-    const auto own = key == QStringLiteral("turn") || key == QStringLiteral("curved");
+    const auto own = key == QStringLiteral("turn") || key == QStringLiteral("curved") || isSize(key);
     if (!own)
         for (const auto* one : subjects())
             if (one->id != 0) change(like(one->kind));
@@ -510,6 +653,13 @@ void SheetEdit::apply(const QString& key, const std::function<void(Note&)>& chan
 void SheetEdit::set(const QString& key, const QVariant& value)
 {
     const auto number = value.toDouble();
+    if (isSize(key)) {
+        if (!(number > 0) || number > 1e9 || !scene_ || selectedNotes_.empty() || typed_) return;
+        NoteSize size;
+        (key == QStringLiteral("width") ? size.width : key == QStringLiteral("height") ? size.height : key == QStringLiteral("diameter") ? size.diameter : size.length) = number;
+        apply(key, [&](Note& n) { n = withSize(std::move(n), size, scaleAt(*scene_, middleOf(n))); });
+        return;
+    }
     const auto name = value.toString();
     const auto none = name == QStringLiteral("none");
     if (key == QStringLiteral("color")) {
@@ -654,7 +804,7 @@ void SheetEdit::selectAll()
     if (!scene_ || !shown_ || tool_ != kSelect) return;
     std::vector<std::uint32_t> notes;
     for (const auto& note : now_.notes)
-        if (note.page == scene_->page) notes.push_back(note.id);
+        if (note.page == scene_->page && visible(note)) notes.push_back(note.id);
     select(std::move(notes), pickBox(*scene_, *shown_, scene_->box.grown(1), true));
 }
 
@@ -694,7 +844,7 @@ std::optional<std::uint32_t> SheetEdit::noteAt(const Vec at, const double tolera
     auto least = tolerance;
     // From the top: what is under something filled cannot be seen, or clicked.
     for (auto it = now_.notes.rbegin(); it != now_.notes.rend(); ++it) {
-        if (it->page != scene_->page) continue;
+        if (it->page != scene_->page || !visible(*it)) continue;
         const auto shape = shapeOf(*it, style_);
         const auto distance = distanceTo(shape, style_, at);
         const auto inside = distance == 0 && !shape.backdrop.empty();
@@ -846,16 +996,27 @@ void SheetEdit::begin(const Pointer& pointer, const Spot& spot)
     if (!kind || !scene_) return;
     Note note = like(*kind);
     note.page = static_cast<std::uint32_t>(scene_->page);
+    note.layer = drawnOn();
     note.a = note.b = note.c = spot.at;
     note.scale = scaleAt(*scene_, spot.at);
     step_ = 1;
     if (*kind == Note::Kind::Dimension && spot.kind != SnapKind::Centre) {
         // On a line or an arc away from its ends, or anywhere on a circle, the whole of it is
         // meant. Its middle is where most people click one.
-        if (const auto hit = pick(*scene_, *shown_, pointer.at, pointer.tolerance)) {
-            const auto target = targetOf(*scene_, *hit);
+        // What was added is measured like the rest, and is over it.
+        Scene added;
+        added.document = scene_->document;
+        added.page = scene_->page;
+        added.scale = scene_->scale;
+        added.modelScale = scene_->modelScale;
+        static_cast<void>(addNotes(added, notesOf(scene_->page), *scene_, style_));
+        auto hit = pick(added, *shown_, pointer.at, pointer.tolerance);
+        const auto& on = hit ? added : *scene_;
+        if (!hit) hit = pick(*scene_, *shown_, pointer.at, pointer.tolerance);
+        if (hit) {
+            const auto target = targetOf(on, *hit);
             const auto ends = spot.kind == SnapKind::End || spot.kind == SnapKind::Intersection;
-            const auto whole = target.kind == Target::Kind::Circle && wholeCircle(*scene_, *shown_, target);
+            const auto whole = target.kind == Target::Kind::Circle && wholeCircle(on, *shown_, target);
             if (target.kind == Target::Kind::Line && !ends) {
                 note.a = target.a;
                 note.b = target.b;
@@ -1113,16 +1274,6 @@ void SheetEdit::reshape(const Pointer& pointer)
     const auto frame = hasFrame(note) ? frameOf(note, style_) : NoteFrame{};
     const auto y = up(frame.along);
     const auto free = pointer.at + gripOffset_;
-    const auto written = [this](const double value) {
-        auto text = QLocale::c().toString(value, 'f', style_.decimals);
-        if (text.contains(QLatin1Char('.')))
-            while (text.endsWith(QLatin1Char('0')) || text.endsWith(QLatin1Char('.'))) {
-                const auto point = text.endsWith(QLatin1Char('.'));
-                text.chop(1);
-                if (point) break;
-            }
-        return text;
-    };
     // At a point of the drawing when it is near one.
     const auto near = [&] {
         const auto spot = snapped(pointer, note.id);
@@ -1427,7 +1578,7 @@ void SheetEdit::release(const Pointer& pointer)
             auto notes = pointer.shift ? selectedNotes_ : std::vector<std::uint32_t>{};
             auto entities = pointer.shift ? selectedEntities_ : std::vector<std::uint32_t>{};
             for (const auto& note : now_.notes) {
-                if (note.page != scene_->page || showOriginal_ || holds(notes, note.id)) continue;
+                if (note.page != scene_->page || showOriginal_ || !visible(note) || holds(notes, note.id)) continue;
                 const auto shape = shapeOf(note, style_);
                 if (bandTouches_ ? shape.box.intersects(box) : box.contains(shape.box)) notes.push_back(note.id);
             }
@@ -1508,7 +1659,7 @@ std::vector<Note> SheetEdit::notesShown() const
     if (!scene_ || showOriginal_) return result;
     const auto shifted = moving_ && dragged_;
     for (const auto& note : now_.notes) {
-        if (note.page != scene_->page || (typed_ && typed_->id == note.id && typed_->kind == Note::Kind::Text)) continue;
+        if (note.page != scene_->page || !visible(note) || (typed_ && typed_->id == note.id && typed_->kind == Note::Kind::Text)) continue;
         if (typed_ && typed_->id == note.id) {
             // The arrow stays while its words are typed over.
             result.push_back(*typed_);
@@ -1527,6 +1678,7 @@ std::vector<Note> SheetEdit::notesShown() const
         result.back().text.clear();
     }
     if (draft_ && draft_->kind != Note::Kind::Text && (length(draft_->b - draft_->a) > 0 || !draft_->path.empty())) result.push_back(*draft_);
+    for (auto& note : result) note = onLayer(std::move(note), *scene_->document, now_.layers);
     return result;
 }
 
@@ -1546,6 +1698,8 @@ QJsonObject SheetEdit::toJson(const Document& document) const
             for (const auto& p : n.path) path.append(QJsonArray{p.at.x, p.at.y, p.in.x, p.in.y, p.out.x, p.out.y, p.automatic});
             object.insert(QStringLiteral("path"), path);
         }
+        object.insert(QStringLiteral("id"), static_cast<qint64>(n.id));
+        if (n.layer >= 0) object.insert(QStringLiteral("layer"), n.layer);
         if (n.start != Note::End::Usual) object.insert(QStringLiteral("start"), nameOf(n.start));
         if (n.finish != Note::End::Usual) object.insert(QStringLiteral("finish"), nameOf(n.finish));
         if (n.filled) object.insert(QStringLiteral("fill"), nameOf(n.fill));
@@ -1564,7 +1718,14 @@ QJsonObject SheetEdit::toJson(const Document& document) const
     }
     QJsonArray removed;
     for (const auto entity : now_.removed) removed.append(static_cast<qint64>(entity));
-    return {{QStringLiteral("notes"), notes}, {QStringLiteral("removed"), removed}, {QStringLiteral("entities"), static_cast<qint64>(document.entities.size())}};
+    QJsonArray layers;
+    for (const auto& layer : now_.layers.layers)
+        layers.append(QJsonObject{{QStringLiteral("name"), QString::fromStdString(layer.name)}, {QStringLiteral("color"), nameOf(layer.color)},
+                                  {QStringLiteral("line"), QString::fromStdString(document.linetypes[static_cast<std::size_t>(layer.linetype)].name)}, {QStringLiteral("removed"), layer.removed}});
+    QJsonArray moved;
+    for (const auto& [entity, layer] : now_.layers.moved) moved.append(QJsonArray{static_cast<qint64>(entity), static_cast<qint64>(layer)});
+    return {{QStringLiteral("notes"), notes}, {QStringLiteral("removed"), removed}, {QStringLiteral("entities"), static_cast<qint64>(document.entities.size())},
+            {QStringLiteral("fileLayers"), static_cast<qint64>(document.layers.size())}, {QStringLiteral("layers"), layers}, {QStringLiteral("moved"), moved}};
 }
 
 void SheetEdit::fromJson(const QJsonObject& json, const Document& document)
@@ -1572,6 +1733,18 @@ void SheetEdit::fromJson(const QJsonObject& json, const Document& document)
     now_ = {};
     undo_.clear();
     redo_.clear();
+    // Layers by their place in the file, which is the same file as long as it has as many.
+    if (json.value(QStringLiteral("fileLayers")).toInteger() == static_cast<qint64>(document.layers.size())) {
+        for (const auto& entry : json.value(QStringLiteral("layers")).toArray()) {
+            const auto object = entry.toObject();
+            const auto line = object.value(QStringLiteral("line")).toString().toStdString();
+            const auto it = std::find_if(document.linetypes.begin(), document.linetypes.end(), [&](const loupe::sheet::Linetype& one) { return one.name == line; });
+            now_.layers.layers.push_back({object.value(QStringLiteral("name")).toString().toStdString(), colorFrom(object.value(QStringLiteral("color")).toString()),
+                                          it == document.linetypes.end() ? 0 : static_cast<std::int32_t>(it - document.linetypes.begin()), object.value(QStringLiteral("removed")).toBool()});
+        }
+        if (now_.layers.layers.size() < document.layers.size()) now_.layers.layers.clear();
+    }
+    const auto layerCount = static_cast<int>(std::max(document.layers.size(), now_.layers.layers.size()));
     for (const auto& entry : json.value(QStringLiteral("notes")).toArray()) {
         const auto object = entry.toObject();
         const auto at = object.value(QStringLiteral("at")).toArray();
@@ -1582,7 +1755,9 @@ void SheetEdit::fromJson(const QJsonObject& json, const Document& document)
             || page >= static_cast<int>(document.pages.size()))
             continue;
         Note n;
-        n.id = nextId_++;
+        const auto id = static_cast<std::uint32_t>(std::clamp<qint64>(object.value(QStringLiteral("id")).toInteger(), 0, 0x7FFFFFFF));
+        n.id = id > 0 && !note(id) ? id : nextId_;
+        nextId_ = std::max(nextId_, n.id + 1);
         n.kind = static_cast<Note::Kind>(kind);
         n.measure = static_cast<Note::Measure>(measure);
         n.page = static_cast<std::uint32_t>(page);
@@ -1590,6 +1765,7 @@ void SheetEdit::fromJson(const QJsonObject& json, const Document& document)
         n.b = {at[2].toDouble(), at[3].toDouble()};
         n.c = {at[4].toDouble(), at[5].toDouble()};
         n.scale = object.value(QStringLiteral("scale")).toDouble(1);
+        if (const auto layer = object.value(QStringLiteral("layer")).toInt(-1); layer < layerCount) n.layer = std::max(-1, layer);
         n.text = object.value(QStringLiteral("text")).toString().toStdString();
         n.color = colorFrom(object.value(QStringLiteral("color")).toString());
         n.weight = object.value(QStringLiteral("weight")).toDouble(0.35);
@@ -1624,9 +1800,16 @@ void SheetEdit::fromJson(const QJsonObject& json, const Document& document)
         now_.notes.push_back(std::move(n));
     }
     // By their place in the file, which is the same file as long as it holds as many.
-    if (json.value(QStringLiteral("entities")).toInteger() == static_cast<qint64>(document.entities.size()))
+    if (json.value(QStringLiteral("entities")).toInteger() == static_cast<qint64>(document.entities.size())) {
+        for (const auto& entry : json.value(QStringLiteral("moved")).toArray()) {
+            const auto pair = entry.toArray();
+            const auto entity = pair.at(0).toInteger(-1);
+            const auto layer = pair.at(1).toInteger(-1);
+            if (entity >= 0 && entity < static_cast<qint64>(document.entities.size()) && layer >= 0 && layer < layerCount) now_.layers.moved[static_cast<std::uint32_t>(entity)] = static_cast<std::uint32_t>(layer);
+        }
         for (const auto& entry : json.value(QStringLiteral("removed")).toArray())
             if (const auto entity = entry.toInteger(-1); entity >= 0 && entity < static_cast<qint64>(document.entities.size())) now_.removed.push_back(static_cast<std::uint32_t>(entity));
+    }
     std::sort(now_.removed.begin(), now_.removed.end());
     emit changed();
 }
