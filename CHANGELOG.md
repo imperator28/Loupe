@@ -15,9 +15,15 @@
   results you can keep in the view. Sizes follow the scale the drawing is made at, read from its
   own dimensions; change it in the panel, or set it from a length you know (#57).
 - **Edit a drawing**: take out lines, text or a whole border, and add dimensions, text, arrows,
-  lines, rectangles and circles, in seven colours, three weights, solid or dashed. Everything
-  snaps to ends, middles and centres; Shift keeps lines straight or at 45°. Changes are kept per
-  file with undo, and Original shows the file as it was (#57).
+  lines, rectangles and circles. Everything snaps to ends, middles and centres. Changes are kept
+  per file with undo, and Original shows the file as it was (#57).
+- **Style what you add** in a strip above the drawing that shows only what applies: font, size,
+  color, fill, border. Text on a fill gets its margin and smooth corners by itself. Drag corners
+  to resize, the round handle to turn, and the dots inside a corner to round it, up to a
+  squircle (#57).
+- **Lines and arrows with as many bends as you click**: drag while you click for a smooth Bézier
+  curve, Shift for straight or 45°, double-click to finish. Points and handles can be dragged
+  afterwards (#57).
 - **File > Export as PDF or DXF** for drawings: PDF at true size or fitted to a paper size; DXF
   with everything you did not touch exactly as it was and added dimensions that CAD can edit.
   Capture makes line art on a transparent background (#57).

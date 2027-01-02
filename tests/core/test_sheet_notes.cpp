@@ -4,6 +4,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -27,7 +29,7 @@ std::shared_ptr<const Document> open(std::string bytes)
     REQUIRE(read.ok);
     return std::make_shared<const Document>(std::move(read.document));
 }
-const NoteStyle kStyle{[](const std::string& text) { return 0.7 * static_cast<double>(text.size()); }, 2};
+const NoteStyle kStyle{[](const std::string& text, const NoteFont&) { return 0.7 * static_cast<double>(text.size()); }, 2};
 
 Note dimension(const Note::Measure measure, const Vec a, const Vec b, const Vec c, const std::uint32_t page = 0)
 {
@@ -70,6 +72,7 @@ TEST_CASE("Dimensions, text and shapes added are in the file where CAD looks for
     notes.push_back(dimension(Note::Measure::Diameter, {60, 60}, {85, 60}, {110, 100}));
     notes.push_back(dimension(Note::Measure::Aligned, {10, 10}, {40, 50}, {20, 60}, 2));
     Note text;
+    text.outlined = false;
     text.kind = Note::Kind::Text;
     text.a = {20, 30};
     text.text = "Deburr \xE5\x8E\xBB\xE6\xAF\x9B\xE5\x88\xBA\nall {edges}";
@@ -155,4 +158,128 @@ TEST_CASE("The scale a part is drawn at is read from its dimensions")
     CHECK(page.scale == Approx(0.5));
     REQUIRE(page.otherScales.size() == 1);
     CHECK(page.otherScales.front() == Approx(0.01));
+}
+
+TEST_CASE("A rectangle's corners go from sharp to a squircle to round, and never past its sides")
+{
+    Note note;
+    note.kind = Note::Kind::Rectangle;
+    note.a = {0, 0};
+    note.b = {100, 40};
+    const auto frame = frameOf(note, kStyle);
+    CHECK(roundedOutline(frame, cornerOf(note, frame)).size() == 5);
+    note.corner = 10;
+    const auto soft = roundedOutline(frame, cornerOf(note, frame));
+    REQUIRE(soft.size() > 60);
+    CHECK(length(soft.front() - soft.back()) == 0);
+    for (const auto& p : soft) {
+        CHECK(p.x >= -1e-9);
+        CHECK(p.x <= 100 + 1e-9);
+        CHECK(p.y >= -1e-9);
+        CHECK(p.y <= 40 + 1e-9);
+    }
+    // It starts to bend further along the side than a circle of that radius would.
+    const auto flat = [](const std::vector<Vec>& line) {
+        double most = 0;
+        for (const auto& p : line)
+            if (p.y > 40 - 1e-9) most = std::max(most, p.x);
+        return most;
+    };
+    CHECK(flat(soft) == Approx(84));
+    // Every step turns the same way: no dent where curve and arc meet.
+    for (std::size_t i = 2; i < soft.size(); ++i) CHECK(cross(soft[i - 1] - soft[i - 2], soft[i] - soft[i - 1]) <= 1e-9);
+    note.corner = 1000;
+    CHECK(cornerOf(note, frame) == Approx(20));
+    for (const auto& p : roundedOutline(frame, 20)) CHECK(std::abs(std::hypot(std::max(std::abs(p.x - 50) - 30, 0.0), p.y - 20) - 20) < 1e-6);
+    // Turned, it is as large and about the same middle.
+    note.turn = 0.5;
+    const auto turned = shapeOf(note, kStyle);
+    CHECK((turned.box.minX + turned.box.maxX) / 2 == Approx(50));
+}
+
+TEST_CASE("Text with a background has room around it, lines that fit, and a colour that reads")
+{
+    Note note;
+    note.kind = Note::Kind::Text;
+    note.outlined = false;
+    note.size = 10;
+    note.text = "one two three";
+    const auto bare = shapeOf(note, kStyle);
+    CHECK(bare.backdrop.empty());
+    note.filled = true;
+    note.fill = {Color::Kind::Rgb, 0x007AFF};
+    const auto shape = shapeOf(note, kStyle);
+    REQUIRE(shape.labels.size() == 1);
+    // The words stay where they were, 9 clear at the side and 7 above the capitals.
+    CHECK(shape.labels[0].at.x == Approx(bare.labels[0].at.x));
+    CHECK(shape.box.minX == Approx(-9));
+    CHECK(shape.box.maxY == Approx(7));
+    CHECK(shape.box.minY == Approx(-17));
+    CHECK(inkOf(note).rgb == 0xFFFFFF);
+    note.fill.rgb = 0xFFE58A;
+    CHECK(inkOf(note).rgb == 0x1D1D1F);
+    CHECK(distanceTo(shape, kStyle, {40, -5}) == 0);
+    CHECK(distanceTo(shape, kStyle, {40, 27}) == Approx(20));
+    // Seven units a character: two words to a line, and no space left at its end.
+    note.wrap = 50;
+    CHECK(linesOf(note, kStyle) == std::vector<std::string>{"one two", "three"});
+    note.text = "\xE5\x8E\xBB\xE6\xAF\x9B\xE5\x88\xBA";
+    CHECK(linesOf(note, kStyle).size() == 2);
+    // Aligned to the other side it hangs from its point that way.
+    note.align = Note::Align::Right;
+    CHECK(frameOf(note, kStyle).at(1, 0).x == Approx(9));
+}
+
+TEST_CASE("A line with bends is one line, curved where it is asked to be")
+{
+    Note note;
+    note.kind = Note::Kind::Line;
+    PathNode corner;
+    std::vector<PathNode> nodes(3, corner);
+    nodes[1].at = {50, 0};
+    nodes[2].at = {50, 50};
+    auto bent = withNodes(note, nodes);
+    CHECK(shapeOf(bent, kStyle).strokes.front().size() == 3);
+    nodes[1].automatic = true;
+    auto curved = withNodes(note, nodes);
+    REQUIRE(curved.path.size() == 3);
+    CHECK(curved.path[1].out.x == Approx(curved.path[1].out.y));
+    CHECK(shapeOf(curved, kStyle).strokes.front().size() == 65);
+    // A point more leaves it where it is.
+    const auto more = withNodes(note, withNodeAt(curved.path, 0, 0.5));
+    REQUIRE(more.path.size() == 4);
+    const auto line = flattened(curved.path);
+    for (const auto& p : flattened(more.path)) {
+        auto off = 1e9;
+        for (std::size_t i = 1; i < line.size(); ++i) {
+            const auto d = line[i] - line[i - 1];
+            off = std::min(off, length(p - line[i - 1] - d * std::clamp(dot(p - line[i - 1], d) / dot(d, d), 0.0, 1.0)));
+        }
+        CHECK(off < 0.05); // as near as straight pieces come
+    }
+    // An arrow's head lies along its curve, and two points in line are just a line.
+    curved.kind = Note::Kind::Arrow;
+    CHECK(shapeOf(curved, kStyle).fills.size() == 1);
+    CHECK(withNodes(note, {nodes[0], nodes[2]}).path.empty());
+
+    // In the file: a polyline, a spline, a fill and a font of its own.
+    Note box;
+    box.kind = Note::Kind::Text;
+    box.text = "Check";
+    box.filled = true;
+    box.fillOpacity = 0.5;
+    box.font.family = "Georgia";
+    box.font.bold = true;
+    curved.kind = Note::Kind::Line;
+    for (const auto* name : {"three-sheets.dxf"}) {
+        const auto document = open(contents(name));
+        const auto written = writeDxf(*document, {}, {bent, curved, box}, kStyle);
+        const auto read = open(written);
+        CHECK(read->entities.size() == document->entities.size() + 5);
+        for (const auto* type : {"POLYLINE", "SPLINE", "HATCH", "TEXT"}) {
+            INFO(type);
+            CHECK(std::any_of(read->entities.begin(), read->entities.end(), [&](const Entity& e) { return e.type == type && read->layers[e.layer].name == kNotesLayer; }));
+        }
+        CHECK(written.find("georgiab.ttf") != std::string::npos);
+    }
 }

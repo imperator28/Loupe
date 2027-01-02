@@ -27,11 +27,10 @@ inline constexpr int kPiecePixels = 48;
 // The same words without any formatting, one line per line.
 [[nodiscard]] QString plainText(const loupe::sheet::Document& document, const loupe::sheet::Text& text);
 
-// The words added to a drawing are in the interface's font. How wide a line of them is for each
-// unit of its capitals' height, and one of them as it is drawn.
-// Font size, for each unit of its capitals' height.
-[[nodiscard]] double noteEm();
-[[nodiscard]] double noteWidth(const std::string& text);
+// The words added to a drawing. Font size for each unit of its capitals' height, how wide a line
+// is for each, and one line as it is drawn.
+[[nodiscard]] double noteEm(const loupe::sheet::NoteFont& font);
+[[nodiscard]] double noteWidth(const std::string& text, const loupe::sheet::NoteFont& font);
 [[nodiscard]] TextPiece notePiece(const loupe::sheet::NoteLabel& label);
 
 } // namespace loupe::app::sheet

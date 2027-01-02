@@ -145,9 +145,8 @@ public:
         appendChildNode(&detail);
         appendChildNode(&words);
         appendChildNode(&notes);
-        appendChildNode(&noteWords);
         appendChildNode(&marks);
-        for (QSGNode* node : {static_cast<QSGNode*>(&whole), static_cast<QSGNode*>(&detail), static_cast<QSGNode*>(&words), static_cast<QSGNode*>(&notes), static_cast<QSGNode*>(&noteWords),
+        for (QSGNode* node : {static_cast<QSGNode*>(&whole), static_cast<QSGNode*>(&detail), static_cast<QSGNode*>(&words), static_cast<QSGNode*>(&notes),
                               static_cast<QSGNode*>(&marks)})
             node->setFlag(QSGNode::OwnedByParent, false);
     }
@@ -155,10 +154,10 @@ public:
     MeshNode whole;
     MeshNode detail;
     QSGNode words;
-    MeshNode notes;
-    QSGNode noteWords;
+    QSGNode notes; // in layers, where something added covers what was before it
     MeshNode marks;
     std::vector<WordsNode*> groups;
+    std::vector<MeshNode*> noteMeshes;
     std::vector<WordsNode*> noteGroups;
 };
 
@@ -169,7 +168,7 @@ SheetView::SheetView(QQuickItem* parent)
 {
     setFlag(ItemHasContents);
     setFlag(ItemIsFocusScope, false);
-    setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton);
+    setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton | Qt::RightButton);
     setAcceptHoverEvents(true);
     setActiveFocusOnTab(true);
     setClip(true);
@@ -207,8 +206,7 @@ void SheetView::setSheetObject(QObject* sheet)
         connect(&edit, &SheetEdit::changed, this, &SheetView::notesMoved);
         connect(&edit, &SheetEdit::selectionChanged, this, &SheetView::notesMoved);
         connect(&edit, &SheetEdit::toolChanged, this, [this] {
-            if (!sheet_->edit().active() || sheet_->edit().tool() == QStringLiteral("select")) unsetCursor();
-            else setCursor(Qt::CrossCursor);
+            showCursor();
             if (sheet_->edit().active()) sheet_->measure().hoverNothing();
         });
         connect(sheet_, &SheetController::goTo, this, [this](const double x, const double y, const double w, const double h) {
@@ -356,20 +354,46 @@ void SheetView::marksMoved()
     marksDirty_ = true;
     ++revision_;
     emit markPositionChanged();
+    emit gripsChanged();
     update();
 }
 
 void SheetView::notesMoved()
 {
     notesDirty_ = marksDirty_ = true;
+    emit gripsChanged();
     update();
+}
+
+void SheetView::showCursor()
+{
+    const auto shape = editing() ? sheet_->edit().cursor() : Qt::ArrowCursor;
+    if (shape == Qt::ArrowCursor) unsetCursor();
+    else if (cursor().shape() != shape) setCursor(shape);
+}
+
+QVariantList SheetView::grips() const
+{
+    QVariantList list;
+    if (!editing() || scale_ <= 0) return list;
+    using Grip = SheetEdit::Grip;
+    const auto& edit = sheet_->edit();
+    const auto note = edit.gripped();
+    for (const auto& point : edit.grips(1 / scale_)) {
+        const auto* kind = point.grip == Grip::Corner ? "corner" : point.grip == Grip::Side ? "side" : point.grip == Grip::Turn ? "turn" : point.grip == Grip::Radius ? "radius"
+            : point.grip == Grip::Node ? "node" : point.grip == Grip::Between ? "between" : point.grip == Grip::Place ? "place" : "handle";
+        const auto at = screenAt(point.at);
+        list.append(QVariantMap{{QStringLiteral("kind"), QString::fromLatin1(kind)}, {QStringLiteral("x"), at.x()}, {QStringLiteral("y"), at.y()},
+                                {QStringLiteral("turn"), note ? -note->turn * 180 / std::numbers::pi : 0}, {QStringLiteral("lit"), point.grip == Grip::Node && point.index == edit.activeNode()}});
+    }
+    return list;
 }
 
 bool SheetView::editing() const { return sheet_ && sheet_->edit().active(); }
 
 SheetEdit::Pointer SheetView::pointerAt(const QPointF point, const Qt::KeyboardModifiers modifiers) const
 {
-    return {drawingAt(point), kReach / scale_, (modifiers & Qt::ShiftModifier) != 0, twice_};
+    return {drawingAt(point), kReach / scale_, (modifiers & Qt::ShiftModifier) != 0, twice_, (modifiers & Qt::AltModifier) != 0, 1 / scale_};
 }
 
 void SheetView::panBy(const QPointF by)
@@ -596,7 +620,7 @@ Mesh SheetView::markMesh() const
                 const auto shape = shapeOf(note, edit.style());
                 for (const auto& stroke : shape.strokes) path(stroke, pixels, color);
                 for (const auto& label : shape.labels) {
-                    const auto wide = edit.style().width(label.text) * label.height;
+                    const auto wide = edit.style().width(label.text, label.font) * label.height;
                     const auto pad = 3 / scale_;
                     const Vec up{-label.along.y, label.along.x};
                     const auto from = (label.centred ? label.at - label.along * (wide / 2) : label.at) - label.along * pad - up * (pad + label.height * 0.2);
@@ -610,7 +634,20 @@ Mesh SheetView::markMesh() const
         if (const auto entity = edit.hoveredEntity()) entities({*entity}, 4, soft);
         if (const auto note = edit.hoveredNote()) notes({*note}, 4, soft);
         entities(edit.selectedEntities(), 3, pack(accent_, 0.9));
-        notes(edit.selectedNotes(), 3, pack(accent_, 0.45));
+        if (const auto one = edit.gripped()) {
+            const auto accent = pack(accent_, 1);
+            if (hasFrame(*one)) {
+                const auto frame = frameOf(*one, edit.style());
+                path({frame.at(-1, 1), frame.at(1, 1), frame.at(1, -1), frame.at(-1, -1), frame.at(-1, 1)}, 1.25, accent);
+                if (one->kind != Note::Kind::Circle && !edit.grips(1 / scale_).empty()) line(frame.at(0, 1), frame.at(0, 1) + Vec{-frame.along.y, frame.along.x} * (24 / scale_), 1.25, accent);
+            } else {
+                notes(edit.selectedNotes(), 1.25, accent);
+                for (const auto& point : edit.grips(1 / scale_))
+                    if (point.grip == SheetEdit::Grip::In || point.grip == SheetEdit::Grip::Out) line(nodesOf(*one)[static_cast<std::size_t>(point.index)].at, point.at, 1.25, accent);
+            }
+        } else {
+            notes(edit.selectedNotes(), 3, pack(accent_, 0.45));
+        }
         if (const auto band = edit.band()) {
             const std::array<Vec, 4> corners{Vec{band->minX, band->minY}, Vec{band->maxX, band->minY}, Vec{band->maxX, band->maxY}, Vec{band->minX, band->maxY}};
             for (const auto i : {0, 1, 2, 0, 2, 3}) {
@@ -678,14 +715,6 @@ QSGNode* SheetView::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
     node->marks.place(place, scale_);
 
     const auto notes = std::exchange(notesDirty_, false);
-    if (notes) {
-        NoteMeshOptions options;
-        options.origin = {(scene_->scene.box.minX + scene_->scene.box.maxX) / 2, (scene_->scene.box.minY + scene_->scene.box.maxY) / 2};
-        options.color = [this](const Color& color) { return colorOf(color); };
-        node->notes.setMesh(noteMesh(sheet_->edit().notesShown(), sheet_->edit().style(), options));
-    }
-    node->notes.place(place, scale_);
-
     // Words alike but for their place go into one node, laid out from the first of them.
     using Key = std::tuple<QString, long long, long long, long long, long long, std::uint32_t>;
     std::map<Key, WordsNode*> alike;
@@ -735,9 +764,32 @@ QSGNode* SheetView::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
     }
     if (notes) {
         clear(node->noteGroups);
-        for (const auto& note : sheet_->edit().notesShown())
-            for (const auto& label : shapeOf(note, sheet_->edit().style()).labels) write(notePiece(label), colorOf(note.color), node->noteWords, node->noteGroups);
+        for (auto* mesh : node->noteMeshes) delete mesh;
+        node->noteMeshes.clear();
+        NoteMeshOptions options;
+        options.origin = {(scene_->scene.box.minX + scene_->scene.box.maxX) / 2, (scene_->scene.box.minY + scene_->scene.box.maxY) / 2};
+        options.color = [this](const Color& color) { return colorOf(color); };
+        const auto& edit = sheet_->edit();
+        const auto shown = edit.notesShown();
+        for (std::size_t from = 0; from < shown.size();) {
+            auto to = from + 1;
+            while (to < shown.size() && !shown[to].filled) ++to;
+            const std::vector<Note> layer(shown.begin() + static_cast<std::ptrdiff_t>(from), shown.begin() + static_cast<std::ptrdiff_t>(to));
+            auto* mesh = new MeshNode;
+            mesh->setMesh(noteMesh(layer, edit.style(), options));
+            node->notes.appendChildNode(mesh);
+            node->noteMeshes.push_back(mesh);
+            alike.clear();
+            for (const auto& note : layer) {
+                const auto ink = inkOf(note);
+                // On a fill of its own a colour is seen as it is.
+                const auto color = note.filled && ink.kind == Color::Kind::Rgb ? 0xFF000000u | (ink.rgb & 0xFF) << 16 | (ink.rgb & 0xFF00) | (ink.rgb >> 16 & 0xFF) : colorOf(ink);
+                for (const auto& label : shapeOf(note, edit.style()).labels) write(notePiece(label), color, node->notes, node->noteGroups);
+            }
+            from = to;
+        }
     }
+    for (auto* mesh : node->noteMeshes) mesh->place(place, scale_);
     for (const auto* groups : {&node->groups, &node->noteGroups}) {
         for (auto* group : *groups) {
             group->shown->setOpacity(group->height * scale_ >= kSmallestText ? 1 : 0);
@@ -766,6 +818,8 @@ void SheetView::mousePressEvent(QMouseEvent* event)
     pressedAt_ = lastAt_ = event->position();
     dragged_ = false;
     if (pressed_ == Qt::MiddleButton) setCursor(Qt::ClosedHandCursor);
+    // As in CAD, the other button ends a line.
+    if (pressed_ == Qt::RightButton && editing()) sheet_->edit().finishLine();
     if (pressed_ == Qt::LeftButton && editing() && scale_ > 0) {
         if (typing) {
             // A click beside text being typed only finishes it.
@@ -773,6 +827,7 @@ void SheetView::mousePressEvent(QMouseEvent* event)
             pressed_ = Qt::NoButton;
         } else {
             sheet_->edit().press(pointerAt(event->position(), event->modifiers()));
+            showCursor();
         }
     }
     event->accept();
@@ -792,17 +847,20 @@ void SheetView::mouseMoveEvent(QMouseEvent* event)
     // button to pan with.
     const auto touch = event->device() && event->device()->type() == QInputDevice::DeviceType::TouchScreen;
     if (QLineF(at, pressedAt_).length() > (touch ? 10 : 3)) dragged_ = true;
-    if (pressed_ == Qt::LeftButton && editing() && scale_ > 0) sheet_->edit().move(pointerAt(at, event->modifiers()), true);
+    if (pressed_ == Qt::LeftButton && editing() && scale_ > 0) {
+        sheet_->edit().move(pointerAt(at, event->modifiers()), true);
+        showCursor();
+    }
     else if (dragged_ && (pressed_ == Qt::MiddleButton || touch)) panBy(at - lastAt_);
     lastAt_ = at;
 }
 
 void SheetView::mouseReleaseEvent(QMouseEvent* event)
 {
-    const auto drawing = editing() && sheet_->edit().tool() != QStringLiteral("select");
-    if (pressed_ == Qt::MiddleButton) drawing ? setCursor(Qt::CrossCursor) : unsetCursor();
+    if (pressed_ == Qt::MiddleButton) showCursor();
     if (pressed_ == Qt::LeftButton && editing()) {
         if (scale_ > 0) sheet_->edit().release(pointerAt(event->position(), event->modifiers()));
+        showCursor();
     } else if (pressed_ == Qt::LeftButton && !dragged_ && sheet_ && scale_ > 0) {
         const auto adds = event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier);
         sheet_->measure().clickAt(drawingAt(event->position()), kReach / scale_, adds != 0);
@@ -812,13 +870,16 @@ void SheetView::mouseReleaseEvent(QMouseEvent* event)
 
 void SheetView::mouseUngrabEvent()
 {
-    if (pressed_ == Qt::MiddleButton) unsetCursor();
+    if (pressed_ == Qt::MiddleButton) showCursor();
     pressed_ = Qt::NoButton;
 }
 
 void SheetView::hoverMoveEvent(QHoverEvent* event)
 {
-    if (editing() && scale_ > 0 && pressed_ == Qt::NoButton) sheet_->edit().move(pointerAt(event->position(), event->modifiers()), false);
+    if (editing() && scale_ > 0 && pressed_ == Qt::NoButton) {
+        sheet_->edit().move(pointerAt(event->position(), event->modifiers()), false);
+        showCursor();
+    }
     else if (sheet_ && scale_ > 0 && pressed_ == Qt::NoButton) sheet_->measure().hoverAt(drawingAt(event->position()), kReach / scale_);
 }
 
@@ -863,6 +924,10 @@ void SheetView::keyPressEvent(QKeyEvent* event)
     if (editing()) {
         if (event->key() == Qt::Key_Escape) {
             sheet_->edit().stepBack();
+            event->accept();
+            return;
+        }
+        if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && sheet_->edit().finishLine()) {
             event->accept();
             return;
         }

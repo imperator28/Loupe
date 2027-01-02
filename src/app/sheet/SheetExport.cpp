@@ -72,6 +72,7 @@ void paintMesh(QPainter& painter, const Mesh& mesh, const std::function<QPointF(
 
 struct Look final {
     bool physical{false};
+    bool fills{true}; // a picture in one colour has none: they would hide what is on them
     double lineWidthScale{1};
     double millimetresToPixels{1};
 };
@@ -110,9 +111,22 @@ void paint(QPainter& painter, const SheetPrint& print, const Box& region, const 
     notes.lineWidthScale = look.lineWidthScale;
     notes.millimetresToPixels = look.millimetresToPixels;
     notes.color = options.color;
-    paintMesh(painter, noteMesh(print.notes, print.style, notes), place, scale);
-    for (const auto& note : print.notes)
-        for (const auto& label : shapeOf(note, print.style).labels) words(notePiece(label), colors(note.color));
+    notes.backdrops = false;
+    // One after the other: what was added later may cover what was there.
+    for (const auto& note : print.notes) {
+        const auto shape = shapeOf(note, print.style);
+        if (look.fills && shape.backdrop.size() > 2) {
+            QPainterPath path(place(shape.backdrop.front()));
+            for (const auto& p : shape.backdrop) path.lineTo(place(p));
+            path.closeSubpath();
+            auto fill = QColor::fromRgb(note.fill.rgb);
+            fill.setAlphaF(static_cast<float>(note.fillOpacity));
+            painter.fillPath(path, fill);
+        }
+        paintMesh(painter, noteMesh({note}, print.style, notes), place, scale);
+        const auto ink = look.fills && note.filled ? inkOf(note) : note.color;
+        for (const auto& label : shape.labels) words(notePiece(label), look.fills && note.filled && ink.kind == Color::Kind::Rgb ? QColor::fromRgb(ink.rgb) : colors(ink));
+    }
 }
 
 // Black on white paper, and the file's colours where they can be seen on it.
@@ -170,10 +184,29 @@ Mesh noteMesh(const std::vector<Note>& notes, const NoteStyle& style, const Note
     std::vector<Vec> pieces;
     for (const auto& note : notes) {
         const auto shape = shapeOf(note, style);
-        const auto color = options.color(note.color);
+        const auto ink = options.color(note.color);
         const auto pixels = static_cast<float>(options.physicalWidths ? note.weight * options.millimetresToPixels : std::clamp(note.weight / 0.3, 1.0, 3.0) * 1.15 * options.lineWidthScale);
         const auto dashed = note.dashed && note.kind != Note::Kind::Dimension;
-        for (const auto& stroke : shape.strokes) {
+        if (options.backdrops && shape.backdrop.size() > 3) {
+            const auto fill = 0xFF000000u | (note.fill.rgb & 0xFF) << 16 | (note.fill.rgb & 0xFF00) | (note.fill.rgb >> 16 & 0xFF);
+            const auto see = static_cast<std::uint32_t>(std::lround(std::clamp(note.fillOpacity, 0.0, 1.0) * 255));
+            const auto base = static_cast<std::uint32_t>(mesh.corners.size());
+            for (const auto& p : shape.backdrop) {
+                const auto [x, y] = local(p);
+                mesh.corners.push_back({x, y, 0, 0, 0, 0, 0, 0, (fill & 0xFFFFFF) | see << 24});
+            }
+            for (std::uint32_t i = 2; i + 1 < shape.backdrop.size(); ++i)
+                for (const auto corner : {0u, i - 1, i}) mesh.triangles.push_back(base + corner);
+            // A line in its own colour smooths its edge, unless it has one or shows what is behind.
+            if (see == 255 && !note.outlined)
+                for (std::size_t i = 1; i < shape.backdrop.size(); ++i) segment(shape.backdrop[i - 1], shape.backdrop[i], 1, fill);
+        }
+        const auto outline = options.color(note.outline);
+        auto strokes = shape.strokes;
+        if (!shape.border.empty()) strokes.push_back(shape.border);
+        for (std::size_t s = 0; s < strokes.size(); ++s) {
+            const auto& stroke = strokes[s];
+            const auto color = s < shape.strokes.size() ? ink : outline;
             if (dashed) {
                 pieces.clear();
                 double phase = 0;
@@ -187,7 +220,7 @@ Mesh noteMesh(const std::vector<Note>& notes, const NoteStyle& style, const Note
             for (const auto& p : fill) {
                 const auto [x, y] = local(p);
                 mesh.triangles.push_back(static_cast<std::uint32_t>(mesh.corners.size()));
-                mesh.corners.push_back({x, y, 0, 0, 0, 0, 0, 0, color});
+                mesh.corners.push_back({x, y, 0, 0, 0, 0, 0, 0, ink});
             }
     }
     return mesh;
@@ -280,6 +313,7 @@ QImage capture(const SheetPrint& print, const Box& region, const int longestSide
     painter.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
     Look look;
     look.lineWidthScale = lineWidthScale;
+    look.fills = lines == QStringLiteral("color");
     const SheetColors colors = lines == QStringLiteral("color") ? SheetColors(onPaper) : [white = lines == QStringLiteral("white")](const Color&) { return QColor(white ? Qt::white : Qt::black); };
     paint(painter, print, region, [&](const Vec p) { return QPointF((p.x - region.minX) * scale, (region.maxY - p.y) * scale); }, scale, look, colors);
     return image;

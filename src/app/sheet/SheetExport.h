@@ -30,6 +30,7 @@ struct NoteMeshOptions final {
     bool physicalWidths{false};
     double millimetresToPixels{1};
     std::function<std::uint32_t(const loupe::sheet::Color&)> color;
+    bool backdrops{true}; // what is behind words and inside shapes
 };
 [[nodiscard]] loupe::sheet::Mesh noteMesh(const std::vector<loupe::sheet::Note>& notes, const loupe::sheet::NoteStyle& style, const NoteMeshOptions& options);
 

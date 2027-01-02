@@ -47,6 +47,8 @@ private slots:
     void aDrawingOpensPageByPageAndComesBackAsItWas();
     void whatIsPickedInADrawingIsMeasuredAsInAModel();
     void aDrawingIsEditedKeptAndExported();
+    void whatIsAddedToADrawingIsShapedByItsHandles();
+    void aLineIsBuiltPointByPoint();
     void aDrawingThatCannotBeReadSaysWhy();
     void exportsTheAssemblyWithoutItsHiddenParts();
     void treeRowsReportHiddenAndPartlyHidden();
@@ -801,8 +803,8 @@ void ApplicationControllerTest::aDrawingIsEditedKeptAndExported()
 
         // Shift keeps a line at 45 degrees.
         edit.setTool(QStringLiteral("line"));
-        edit.setDashed(true);
-        edit.setColor(QStringLiteral("#FF3B30"));
+        edit.set(QStringLiteral("dashed"), true);
+        edit.set(QStringLiteral("color"), QStringLiteral("#FF3B30"));
         dragIn(edit, {220, 30}, {250, 64}, true);
         const auto line = edit.notes().back();
         QVERIFY(std::abs((line.b.x - line.a.x) - (line.b.y - line.a.y)) < 1e-9);
@@ -822,7 +824,7 @@ void ApplicationControllerTest::aDrawingIsEditedKeptAndExported()
         dragIn(edit, {before.x + 1, before.y - 1}, {before.x + 11, before.y + 4});
         QVERIFY(std::abs(edit.notes().back().a.x - before.x - 10) < 1e-9);
         QCOMPARE(edit.selectedCount(), 1);
-        edit.setSize(QStringLiteral("l"));
+        edit.stepSize(1);
         edit.undo();
         edit.undo();
         QCOMPARE(edit.notes().back().a.x, before.x);
@@ -907,6 +909,207 @@ void ApplicationControllerTest::aDrawingIsEditedKeptAndExported()
     for (int y = 0; y < image.height(); y += 3)
         for (int x = 0; x < image.width(); x += 3) solid += image.pixelColor(x, y).alpha() > 200 ? 1 : 0;
     QVERIFY(solid > 200 && solid < image.width() * image.height() / 9 / 4);
+}
+
+void ApplicationControllerTest::whatIsAddedToADrawingIsShapedByItsHandles()
+{
+    using Note = loupe::sheet::Note;
+    using Edit = loupe::app::sheet::SheetEdit;
+    using Grip = Edit::Grip;
+    loupe::app::sheet::SheetController sheet;
+    sheet.open(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf"));
+    QTRY_VERIFY_WITH_TIMEOUT(sheet.ready(), 5000);
+    sheet.setPage(0);
+    sheet.setScale(1);
+    auto& edit = sheet.edit();
+    edit.setActive(true);
+    constexpr double pixel = 0.1;
+    const auto grip = [&](const Grip kind, const int index) -> Spot {
+        for (const auto& point : edit.grips(pixel))
+            if (point.grip == kind && point.index == index) return point.at;
+        return {1e9, 1e9};
+    };
+    const auto pull = [&](const Spot from, const Spot to, const bool shift = false, const bool alt = false) {
+        edit.press({from, 0.8, shift, false, alt, pixel});
+        edit.move({to, 0.8, shift, false, alt, pixel}, true);
+        edit.release({to, 0.8, shift, false, alt, pixel});
+    };
+    const auto last = [&]() -> const Note& { return edit.notes().back(); };
+    const auto near = [](const Spot p, const double x, const double y) { return std::hypot(p.x - x, p.y - y) < 1e-6; };
+    const auto look = [&](const char* key) { return edit.look().value(QLatin1String(key)); };
+
+    // Drawn, it is selected, with its handles; the tool is done.
+    edit.setTool(QStringLiteral("rectangle"));
+    dragIn(edit, {100, 150}, {140, 170});
+    QCOMPARE(edit.tool(), QStringLiteral("select"));
+    QCOMPARE(edit.selectedCount(), 1);
+    // A dot inside a corner rounds them all, up to half of the shorter side.
+    auto dot = grip(Grip::Radius, 0);
+    pull(dot, {dot.x + 5, dot.y - 5});
+    QVERIFY2(last().corner > 3 && last().corner < 8, qPrintable(QString::number(last().corner)));
+    dot = grip(Grip::Radius, 0);
+    pull(dot, {dot.x + 50, dot.y - 50});
+    QCOMPARE(last().corner, 10.0);
+    dot = grip(Grip::Radius, 0);
+    pull(dot, {dot.x - 50, dot.y + 50});
+    QCOMPARE(last().corner, 0.0);
+    // A corner moves and the opposite one stays; Shift keeps the proportions.
+    pull(grip(Grip::Corner, 1), {160, 180});
+    QVERIFY(near(loupe::sheet::frameOf(last(), edit.style()).at(-1, -1), 100, 150));
+    QVERIFY(near(loupe::sheet::frameOf(last(), edit.style()).at(1, 1), 160, 180));
+    pull(grip(Grip::Corner, 1), {220, 190}, true);
+    QVERIFY(near(loupe::sheet::frameOf(last(), edit.style()).at(1, 1), 220, 210));
+    // Turned about its middle, upright again near it, and in steps with Shift.
+    const auto middle = loupe::sheet::frameOf(last(), edit.style()).centre;
+    pull(grip(Grip::Turn, 0), {middle.x + 50, middle.y + 1});
+    QVERIFY(std::abs(look("turn").toDouble() + 90) < 1e-9);
+    pull(grip(Grip::Turn, 0), {middle.x + 50, middle.y + 42}, true);
+    QVERIFY(std::abs(look("turn").toDouble() + 45) < 1e-9);
+    QVERIFY(near(loupe::sheet::frameOf(last(), edit.style()).centre, middle.x, middle.y));
+    // Each of them is one step to undo, and the selection stays.
+    edit.undo();
+    QVERIFY(std::abs(look("turn").toDouble() + 90) < 1e-9);
+    QCOMPARE(edit.selectedCount(), 1);
+    // Never neither filled nor outlined.
+    edit.set(QStringLiteral("stroke"), QStringLiteral("none"));
+    QVERIFY(last().filled && !last().outlined);
+    edit.set(QStringLiteral("fill"), QStringLiteral("none"));
+    QVERIFY(!last().filled && last().outlined);
+
+    // Text grows by its corner from the opposite one, and wraps by its side.
+    edit.setTool(QStringLiteral("text"));
+    clickIn(edit, {20, 300});
+    edit.set(QStringLiteral("fill"), QStringLiteral("#FFE58A"));
+    edit.typed(QStringLiteral("Break all sharp edges"));
+    edit.finishTyping(QStringLiteral("Break all sharp edges"));
+    QVERIFY(last().filled);
+    const auto size = last().size;
+    auto frame = loupe::sheet::frameOf(last(), edit.style());
+    const auto words = loupe::sheet::wordsOf(last(), edit.style());
+    QVERIFY(frame.width > words.width + size && frame.height > words.height + size);
+    const auto fixed = frame.at(-1, 1);
+    const auto corner = grip(Grip::Corner, 2);
+    pull(corner, {fixed.x + (corner.x - fixed.x) * 2, fixed.y + (corner.y - fixed.y) * 2});
+    QVERIFY(std::abs(last().size - size * 2) < size * 0.02);
+    frame = loupe::sheet::frameOf(last(), edit.style());
+    QVERIFY(std::hypot(frame.at(-1, 1).x - fixed.x, frame.at(-1, 1).y - fixed.y) < 1e-6);
+    edit.stepSize(1);
+    QVERIFY(last().size > size * 2);
+    edit.stepSize(-1);
+    edit.stepSize(-1);
+    QVERIFY(last().size < size * 2);
+    QCOMPARE(loupe::sheet::linesOf(last(), edit.style()).size(), std::size_t{1});
+    const auto side = grip(Grip::Side, 1);
+    pull(side, {side.x - frame.width * 0.45, side.y});
+    QVERIFY(loupe::sheet::linesOf(last(), edit.style()).size() > 1);
+    // A slider is one step, however often it reports.
+    const auto before = last();
+    for (const auto gap : {1.1, 1.2, 1.3}) edit.set(QStringLiteral("leading"), gap);
+    QCOMPARE(last().leading, 1.3);
+    edit.undo();
+    QVERIFY(last() == before);
+    // The next text looks the same.
+    edit.setTool(QStringLiteral("text"));
+    QCOMPARE(look("fill").toString(), QStringLiteral("#FFE58A"));
+    edit.setTool(QStringLiteral("select"));
+}
+
+void ApplicationControllerTest::aLineIsBuiltPointByPoint()
+{
+    using Note = loupe::sheet::Note;
+    using Grip = loupe::app::sheet::SheetEdit::Grip;
+    QTemporaryDir cache;
+    QTemporaryDir place;
+    const auto file = place.filePath(QStringLiteral("plate.dxf"));
+    QVERIFY(QFile::copy(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf"), file));
+    std::vector<Note> kept;
+    {
+        loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+        controller.openFile(QUrl::fromLocalFile(file));
+        QTRY_VERIFY_WITH_TIMEOUT(controller.documentState() == loupe::app::DocumentState::SheetReady, 10'000);
+        auto& sheet = controller.sheet();
+        auto& edit = sheet.edit();
+        sheet.setPage(0);
+        edit.setActive(true);
+        const auto last = [&]() -> const Note& { return edit.notes().back(); };
+
+        // Each click is a bend; Shift keeps each stretch straight or at 45 degrees.
+        edit.setTool(QStringLiteral("line"));
+        clickIn(edit, {20, 300});
+        clickIn(edit, {50, 303}, true);
+        clickIn(edit, {72, 320}, true);
+        QCOMPARE(edit.notes().size(), std::size_t{0});
+        // Its last point back, and another.
+        edit.undo();
+        clickIn(edit, {70, 318}, true);
+        QVERIFY(edit.finishLine());
+        QCOMPARE(edit.notes().size(), std::size_t{1});
+        QCOMPARE(last().path.size(), std::size_t{3});
+        QVERIFY(std::abs(last().path[1].at.y - 300) < 1e-9);
+        QVERIFY(std::abs((last().b.x - last().path[1].at.x) - (last().b.y - last().path[1].at.y)) < 1e-9);
+        QCOMPARE(edit.tool(), QStringLiteral("select"));
+
+        // A point is put in by dragging the middle of a stretch, made smooth and taken out.
+        const auto press = [&](const Spot at, const bool twice) {
+            edit.press({at, 0.8, false, twice, false, 0.1});
+            edit.release({at, 0.8, false, false, false, 0.1});
+        };
+        edit.press({{last().path[1].at.x / 2 + 10, 300}, 0.8, false, false, false, 0.1});
+        edit.move({{35, 280}, 0.8, false, false, false, 0.1}, true);
+        edit.release({{35, 280}, 0.8, false, false, false, 0.1});
+        QCOMPARE(last().path.size(), std::size_t{4});
+        press({35, 280}, false);
+        QCOMPARE(edit.activeNode(), 1);
+        press({35, 280}, true);
+        QVERIFY(last().path[1].curved());
+        // Its handles turn together, but with Alt.
+        Spot handle{};
+        for (const auto& point : edit.grips(0.1))
+            if (point.grip == Grip::Out) handle = point.at;
+        edit.press({handle, 0.8, false, false, true, 0.1});
+        edit.move({{handle.x, handle.y + 12}, 0.8, false, false, true, 0.1}, true);
+        edit.release({{handle.x, handle.y + 12}, 0.8, false, false, true, 0.1});
+        const auto& node = last().path[1];
+        QVERIFY(std::abs(node.in.x * node.out.y - node.in.y * node.out.x) > 1);
+        edit.removeSelection();
+        QCOMPARE(last().path.size(), std::size_t{3});
+
+        // Pulled while it is set, a point is smooth; a second click where it ends is the end.
+        edit.setTool(QStringLiteral("arrow"));
+        clickIn(edit, {100, 300});
+        dragIn(edit, {130, 320}, {145, 320});
+        clickIn(edit, {170, 300});
+        clickIn(edit, {170, 300}, false, true);
+        QVERIFY(!edit.typing().isEmpty());
+        edit.finishTyping(QStringLiteral("Weld here"));
+        QCOMPARE(edit.notes().size(), std::size_t{2});
+        QCOMPARE(QString::fromStdString(last().text), QStringLiteral("Weld here"));
+        QVERIFY(last().path[1].curved() && std::abs(last().path[1].in.x + 15) < 1e-9);
+
+        // Left for another tool, what was built so far is kept; one point is nothing.
+        edit.setTool(QStringLiteral("line"));
+        clickIn(edit, {200, 300});
+        clickIn(edit, {230, 320});
+        edit.setTool(QStringLiteral("line"));
+        edit.setTool(QStringLiteral("circle"));
+        QCOMPARE(edit.notes().size(), std::size_t{3});
+        edit.setTool(QStringLiteral("line"));
+        clickIn(edit, {200, 340});
+        edit.setTool(QStringLiteral("select"));
+        QCOMPARE(edit.notes().size(), std::size_t{3});
+        kept = edit.notes();
+    }
+    loupe::app::ApplicationController controller(QStringLiteral(LOUPE_WORKER_PATH), cache.path());
+    controller.openFile(QUrl::fromLocalFile(file));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.documentState() == loupe::app::DocumentState::SheetReady, 10'000);
+    controller.sheet().setPage(0);
+    const auto& notes = controller.sheet().edit().notes();
+    QCOMPARE(notes.size(), kept.size());
+    for (std::size_t i = 0; i < notes.size(); ++i) {
+        auto same = kept[i];
+        same.id = notes[i].id;
+        QVERIFY(notes[i] == same);
+    }
 }
 
 void ApplicationControllerTest::aDrawingOpensPageByPageAndComesBackAsItWas_data()

@@ -1,0 +1,73 @@
+import QtQuick
+import QtQuick.Controls
+import "../inspect"
+
+// The selection's handles. They only show where it can be taken: the drawing itself has the
+// pointer, so that a drag goes on past them.
+Item {
+    id: root
+
+    required property QtObject theme
+    required property var view
+    property string readout
+    property point pointer
+
+    Repeater {
+        // By number: the handles stay while they move.
+        model: root.view.grips.length
+        delegate: Item {
+            id: grip
+            required property int index
+            readonly property var at: root.view.grips[index] ?? ({ kind: "", x: 0, y: 0, turn: 0, lit: false })
+            readonly property string kind: at.kind
+            objectName: "sheetGrip-" + kind
+            x: at.x
+            y: at.y
+            rotation: at.turn
+            Rectangle {
+                readonly property bool square: grip.kind === "corner" || grip.kind === "side"
+                readonly property real size: grip.kind === "turn" ? 14 : square ? 9 : grip.kind === "node" || grip.kind === "place" ? 10 : 8
+                anchors.centerIn: parent
+                width: size
+                height: size
+                radius: square ? 2 : size / 2
+                antialiasing: true
+                color: grip.at.lit || grip.kind === "handle" ? root.theme.accent : grip.kind === "between" ? root.theme.viewportToolbarActive : root.theme.surface3
+                border.width: 1.5
+                border.color: root.theme.accent
+                ToolIcon {
+                    visible: grip.kind === "turn"
+                    anchors.centerIn: parent
+                    width: 11
+                    height: 11
+                    strokeWidth: 2
+                    name: "styleTurn"
+                    color: root.theme.accent
+                }
+                // The dot in the middle of a corner's handle, as everywhere else it is a radius.
+                Rectangle { visible: grip.kind === "radius"; anchors.centerIn: parent; width: 2; height: 2; radius: 1; color: root.theme.accent }
+            }
+        }
+    }
+
+    // How large, or how far turned, while it is dragged.
+    Rectangle {
+        objectName: "sheetReadout"
+        visible: root.readout.length > 0
+        x: Math.max(4, Math.min(root.width - width - 4, root.pointer.x + 16))
+        y: Math.max(4, Math.min(root.height - height - 4, root.pointer.y + 18))
+        width: value.implicitWidth + 12
+        height: value.implicitHeight + 6
+        radius: root.theme.radius1
+        color: root.theme.surface3
+        border.color: root.theme.border
+        Label {
+            id: value
+            anchors.centerIn: parent
+            text: root.readout
+            color: root.theme.foreground
+            font.pixelSize: root.theme.fontCaption
+            font.features: { "tnum": 1 }
+        }
+    }
+}

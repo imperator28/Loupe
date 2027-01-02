@@ -138,6 +138,7 @@ private slots:
     void drawingQueueThumbnailFlattensTheCapturedPreview();
     void aDrawingIsShownFlatAndMeasuredWhereItIsClicked();
     void aDrawingIsEditedFromItsToolbar();
+    void whatIsAddedToADrawingHasItsLookInAStripOfItsOwn();
     void aDrawingsTabHasNothingOfTheThreeDimensionalTools();
 };
 
@@ -3552,7 +3553,7 @@ void QmlSmokeTest::aDrawingIsEditedFromItsToolbar()
 
     // A dimension with two clicks, in red.
     QVERIFY(press(QStringLiteral("sheetTool-dimension")));
-    edit.setColor(QStringLiteral("#FF3B30"));
+    edit.set(QStringLiteral("color"), QStringLiteral("#FF3B30"));
     QTest::mouseClick(&window, Qt::LeftButton, {}, at(150 + 10 * 0.6, 60 + 10 * 0.8));
     QTest::mouseMove(&window, at(175, 90));
     QTest::mouseClick(&window, Qt::LeftButton, {}, at(180, 95));
@@ -3585,6 +3586,119 @@ void QmlSmokeTest::aDrawingIsEditedFromItsToolbar()
     QTRY_VERIFY_WITH_TIMEOUT(redNear(middle.x(), middle.y()), 3000);
     QTest::mouseClick(&window, Qt::LeftButton, {}, at(60 + 25 * 0.6, 60 + 25 * 0.8));
     QVERIFY(sheet.measure().valueText().contains(QStringLiteral("50")));
+}
+
+void QmlSmokeTest::whatIsAddedToADrawingHasItsLookInAStripOfItsOwn()
+{
+    QTemporaryDir cache;
+    loupe::app::ApplicationController controller(QStringLiteral("no-worker"), cache.path());
+    QQmlEngine engine;
+    QQmlComponent themeComponent(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/Theme.qml")));
+    std::unique_ptr<QObject> theme(themeComponent.create());
+    QQmlComponent component(&engine, QUrl::fromLocalFile(QStringLiteral(LOUPE_QML_DIR) + QStringLiteral("/sheet/SheetWorkspace.qml")));
+    std::unique_ptr<QObject> object(component.createWithInitialProperties({
+        {QStringLiteral("controller"), QVariant::fromValue(static_cast<QObject*>(&controller))},
+        {QStringLiteral("theme"), QVariant::fromValue(theme.get())}}));
+    QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+    auto* workspace = qobject_cast<QQuickItem*>(object.get());
+    QQuickWindow window;
+    window.resize(1100, 700);
+    workspace->setParentItem(window.contentItem());
+    workspace->setSize({1100, 700});
+    window.show();
+    window.requestActivate();
+    QTRY_VERIFY_WITH_TIMEOUT(window.isExposed(), 3000);
+    controller.openFile(QUrl::fromLocalFile(QStringLiteral(LOUPE_FIXTURES_DIR "/three-sheets.dxf")));
+    QTRY_VERIFY_WITH_TIMEOUT(controller.sheet().ready(), 5000);
+    auto& sheet = controller.sheet();
+    sheet.setPage(0);
+    sheet.setScale(1);
+    auto& edit = sheet.edit();
+    auto* view = workspace->findChild<loupe::app::sheet::SheetView*>(QStringLiteral("sheetView"));
+    QTRY_VERIFY_WITH_TIMEOUT(view->drawn(), 5000);
+    const auto at = [view](const double x, const double y) { return view->mapToScene(view->toScreen(x, y)).toPoint(); };
+    const auto press = [&](const QString& name) {
+        auto* item = findItemByObjectName(workspace, name);
+        if (!item || !item->isVisible() || !item->isEnabled()) return false;
+        QCoreApplication::processEvents();
+        QTest::mouseClick(&window, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
+        QCoreApplication::processEvents();
+        return true;
+    };
+
+    const auto item = [&](const char* name) { return findItemByObjectName(workspace, QLatin1String(name)); };
+    const auto shown = [&](const char* name) { const auto* one = item(name); return one && one->isVisible(); };
+    QVERIFY(press(QStringLiteral("sheetEdit")));
+    QVERIFY(!shown("sheetStyle")); // nothing to set yet
+
+    QVERIFY(press(QStringLiteral("sheetTool-text")));
+    QVERIFY(shown("sheetStyle") && shown("styleFont") && shown("styleFill") && !shown("styleCurved"));
+    // Laid out, which takes a frame.
+    QTRY_VERIFY_WITH_TIMEOUT(item("styleItalic")->x() > item("styleBold")->x() && item("styleFill")->x() > 0, 2000);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(100, 30));
+    auto* words = item("sheetWords");
+    QTRY_VERIFY_WITH_TIMEOUT(words->isVisible() && words->hasActiveFocus(), 2000);
+    QTest::keyClick(&window, Qt::Key_A);
+    // Its look changes while it is typed, and the typing goes on.
+    const auto size = edit.look().value(QStringLiteral("size")).toDouble();
+    QVERIFY(press(QStringLiteral("styleLarger")));
+    QVERIFY(edit.look().value(QStringLiteral("size")).toDouble() > size);
+    QVERIFY(press(QStringLiteral("styleBold")));
+    QCOMPARE(edit.look().value(QStringLiteral("bold")).toBool(), true);
+    QVERIFY(press(QStringLiteral("styleFill")));
+    QQuickItem* yellow = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((yellow = findItemByObjectName(window.contentItem(), QStringLiteral("styleChoice-#FFE58A"))) != nullptr && yellow->isVisible(), 2000);
+    QTest::qWait(200);
+    QTest::mouseClick(&window, Qt::LeftButton, {}, yellow->mapToScene(yellow->boundingRect().center()).toPoint());
+    QCOMPARE(edit.look().value(QStringLiteral("fill")).toString(), QStringLiteral("#FFE58A"));
+    QVERIFY(words->hasActiveFocus());
+    QTest::keyClick(&window, Qt::Key_B);
+    QTest::keyClick(&window, Qt::Key_Return);
+    QCOMPARE(edit.notes().size(), std::size_t{1});
+    const auto& note = edit.notes().front();
+    QCOMPARE(QString::fromStdString(note.text).toLower(), QStringLiteral("ab"));
+    QVERIFY(note.filled);
+    QVERIFY(note.font.bold);
+    QVERIFY(note.size > size);
+    QTRY_VERIFY_WITH_TIMEOUT(shown("sheetGrip-turn") && shown("sheetGrip-corner"), 2000);
+    QVERIFY(press(QStringLiteral("styleFill"))); // closed
+
+    // Yellow is what there is beside the words.
+    const auto words1 = loupe::sheet::frameOf(note, edit.style());
+    QTest::mouseClick(&window, Qt::LeftButton, {}, at(0, 75)); // nothing selected
+    QTRY_VERIFY_WITH_TIMEOUT(!shown("sheetStyle"), 2000);
+    QTRY_VERIFY_WITH_TIMEOUT([&] {
+        const auto p = words1.at(-0.9, 0);
+        const auto image = window.grabWindow();
+        const auto c = image.pixelColor((QPointF(at(p.x, p.y)) * image.devicePixelRatio()).toPoint());
+        return std::abs(c.red() - 0xFF) < 4 && std::abs(c.green() - 0xE5) < 4 && std::abs(c.blue() - 0x8A) < 4;
+    }(), 3000);
+
+    // A rectangle is rounded by a dot in its corner.
+    QVERIFY(press(QStringLiteral("sheetTool-rectangle")));
+    const auto drag = [&](const QPoint from, const QPoint to) {
+        QTest::mouseMove(&window, from);
+        QTest::mousePress(&window, Qt::LeftButton, {}, from);
+        for (int i = 1; i <= 4; ++i) QTest::mouseMove(&window, from + (to - from) * i / 4);
+        QTest::mouseRelease(&window, Qt::LeftButton, {}, to);
+    };
+    drag(at(20, 20), at(120, 50));
+    QCOMPARE(edit.notes().size(), std::size_t{2});
+    QVERIFY(!shown("styleFont") && shown("styleStroke"));
+    QTRY_VERIFY_WITH_TIMEOUT(shown("sheetGrip-radius"), 2000);
+    const auto dot = item("sheetGrip-radius")->mapToScene({0, 0}).toPoint();
+    const auto centre = at(70, 35);
+    drag(dot, dot + QPoint(centre.x() > dot.x() ? 20 : -20, centre.y() > dot.y() ? 20 : -20));
+    QVERIFY(edit.notes().back().corner > 0);
+
+    // In a narrow window both strips are still inside the drawing's panel.
+    workspace->setSize({700, 600});
+    QVERIFY(press(QStringLiteral("sheetTool-text")));
+    for (const auto* name : {"sheetStyle", "sheetDock"}) {
+        const auto* strip = item(name);
+        QTRY_VERIFY2_WITH_TIMEOUT(strip->x() >= 0 && strip->x() + strip->width() <= strip->parentItem()->width(), qPrintable(QStringLiteral("%1: %2 in %3").arg(QLatin1String(name)).arg(strip->width()).arg(strip->parentItem()->width())), 2000);
+    }
+    QVERIFY(!shown("styleFont"));
 }
 
 void QmlSmokeTest::aDrawingsTabHasNothingOfTheThreeDimensionalTools()

@@ -13,7 +13,7 @@ constexpr double kArrowSlenderness = 0.19; // half its width, for its length
 
 Vec across(Vec v) { return {-v.y, v.x}; }
 
-std::vector<std::string> linesOf(const std::string& text)
+std::vector<std::string> typedLines(const std::string& text)
 {
     std::vector<std::string> lines(1);
     for (const auto c : text) {
@@ -33,7 +33,7 @@ void arrowHead(NoteShape& shape, Vec tip, Vec back, double size)
 void above(NoteShape& shape, const std::string& text, Vec middle, Vec along, double height)
 {
     if (along.x < -1e-9 || (std::abs(along.x) <= 1e-9 && along.y < 0)) along = along * -1;
-    shape.labels.push_back({text, middle + across(along) * (height * 0.4), along, height, true});
+    shape.labels.push_back({text, middle + across(along) * (height * 0.4), along, height, true, {}});
 }
 
 void linear(NoteShape& shape, const Note& note, const std::string& text, double width)
@@ -105,14 +105,45 @@ void radial(NoteShape& shape, const Note& note, const std::string& text, double 
     above(shape, text, elbow + Vec{side * (width / 2 + h * 0.2), 0}, {1, 0}, h);
 }
 
-// Of the text at `at`, its lines down the page.
-void words(NoteShape& shape, const Note& note, Vec baseline)
+// How far the box around words is from them: closer above and below, where lines have air.
+Vec paddingOf(const Note& note) { return Vec{0.9, 0.7} * (note.size * note.margin); }
+
+struct Words final {
+    std::vector<std::string> lines;
+    double width{};
+    double height{};
+};
+Words layOut(const Note& note, const NoteStyle& style)
 {
-    for (const auto& line : linesOf(note.text)) {
-        if (!line.empty()) shape.labels.push_back({line, baseline, {1, 0}, note.size, false});
-        baseline.y -= note.size * kNoteLineStep;
+    Words words{linesOf(note, style), note.kind == Note::Kind::Text ? note.wrap : 0, 0};
+    if (!(words.width > 0))
+        for (const auto& line : words.lines) words.width = std::max(words.width, style.width(line, note.font) * note.size);
+    words.height = note.size * (1 + kNoteLineStep * note.leading * static_cast<double>(words.lines.size() - 1));
+    return words;
+}
+
+// Lines of words in their box, without what is around them.
+void write(NoteShape& shape, const Note& note, const NoteStyle& style, const Words& words, const NoteFrame& box)
+{
+    const auto side = note.align == Note::Align::Left ? -1.0 : note.align == Note::Align::Right ? 1.0 : 0.0;
+    auto baseline = box.at(side, 1) - across(box.along) * note.size;
+    for (const auto& line : words.lines) {
+        if (!line.empty()) {
+            const auto width = style.width(line, note.font) * note.size;
+            shape.labels.push_back({line, baseline - box.along * (width * (side + 1) / 2), box.along, note.size, false, note.font});
+        }
+        baseline = baseline - across(box.along) * (note.size * kNoteLineStep * note.leading);
     }
 }
+
+NoteFrame around(NoteFrame box, const Vec padding)
+{
+    box.width += 2 * padding.x;
+    box.height += 2 * padding.y;
+    return box;
+}
+
+bool straight(const PathNode& from, const PathNode& to) { return from.out.x == 0 && from.out.y == 0 && to.in.x == 0 && to.in.y == 0; }
 
 double segmentDistance(Vec p, Vec a, Vec b)
 {
@@ -124,11 +155,89 @@ double segmentDistance(Vec p, Vec a, Vec b)
 
 } // namespace
 
+std::vector<PathNode> nodesOf(const Note& note)
+{
+    if (note.path.size() > 1) return note.path;
+    PathNode from;
+    PathNode to;
+    from.at = note.a;
+    to.at = note.b;
+    return {from, to};
+}
+
+Note withNodes(Note note, std::vector<PathNode> nodes)
+{
+    if (nodes.size() < 2) return note;
+    for (std::size_t i = 0; i < nodes.size(); ++i) {
+        auto& node = nodes[i];
+        if (!node.automatic) continue;
+        node.in = node.out = {};
+        if (i == 0 || i + 1 == nodes.size()) continue;
+        // Along the way from one neighbour to the other, as far as each is off.
+        const auto way = unit(nodes[i + 1].at - nodes[i - 1].at);
+        constexpr double kPull = 0.38;
+        node.in = way * (-kPull * length(node.at - nodes[i - 1].at));
+        node.out = way * (kPull * length(nodes[i + 1].at - node.at));
+    }
+    note.a = nodes.front().at;
+    note.b = nodes.back().at;
+    const auto plain = nodes.size() == 2 && straight(nodes[0], nodes[1]);
+    note.path = plain ? std::vector<PathNode>{} : std::move(nodes);
+    return note;
+}
+
+Vec pointOn(const PathNode& from, const PathNode& to, const double t)
+{
+    if (straight(from, to)) return from.at + (to.at - from.at) * t;
+    const auto u = 1 - t;
+    return from.at * (u * u * u) + (from.at + from.out) * (3 * u * u * t) + (to.at + to.in) * (3 * u * t * t) + to.at * (t * t * t);
+}
+
+std::vector<PathNode> withNodeAt(std::vector<PathNode> nodes, const std::size_t segment, const double t)
+{
+    if (segment + 1 >= nodes.size()) return nodes;
+    auto& from = nodes[segment];
+    auto& to = nodes[segment + 1];
+    PathNode added;
+    added.at = pointOn(from, to, t);
+    if (!straight(from, to)) {
+        const auto mix = [t](const Vec p, const Vec q) { return p + (q - p) * t; };
+        const auto p1 = mix(from.at, from.at + from.out);
+        const auto middle = mix(from.at + from.out, to.at + to.in);
+        const auto p2 = mix(to.at + to.in, to.at);
+        added.in = mix(p1, middle) - added.at;
+        added.out = mix(middle, p2) - added.at;
+        from.out = p1 - from.at;
+        to.in = p2 - to.at;
+        // From here on they are what they are, or the course would change.
+        from.automatic = to.automatic = false;
+    }
+    nodes.insert(nodes.begin() + static_cast<std::ptrdiff_t>(segment) + 1, added);
+    return nodes;
+}
+
+std::vector<Vec> flattened(const std::vector<PathNode>& nodes)
+{
+    std::vector<Vec> line;
+    if (nodes.empty()) return line;
+    line.push_back(nodes.front().at);
+    for (std::size_t i = 1; i < nodes.size(); ++i) {
+        const auto steps = straight(nodes[i - 1], nodes[i]) ? 1 : 32;
+        for (int k = 1; k <= steps; ++k) line.push_back(pointOn(nodes[i - 1], nodes[i], static_cast<double>(k) / steps));
+    }
+    return line;
+}
+
 bool Note::operator==(const Note& o) const
 {
     const auto same = [](Vec p, Vec q) { return p.x == q.x && p.y == q.y; };
-    return id == o.id && page == o.page && kind == o.kind && measure == o.measure && same(a, o.a) && same(b, o.b) && same(c, o.c) && scale == o.scale
-        && text == o.text && color.kind == o.color.kind && color.rgb == o.color.rgb && weight == o.weight && dashed == o.dashed && size == o.size;
+    const auto alike = [](const Color& p, const Color& q) { return p.kind == q.kind && p.rgb == q.rgb; };
+    const auto samePath = std::equal(path.begin(), path.end(), o.path.begin(), o.path.end(),
+                                     [&](const PathNode& p, const PathNode& q) { return same(p.at, q.at) && same(p.in, q.in) && same(p.out, q.out) && p.automatic == q.automatic; });
+    return samePath && id == o.id && page == o.page && kind == o.kind && measure == o.measure && same(a, o.a) && same(b, o.b) && same(c, o.c) && scale == o.scale
+        && text == o.text && alike(color, o.color) && weight == o.weight && dashed == o.dashed && size == o.size && font == o.font && filled == o.filled && alike(fill, o.fill)
+        && fillOpacity == o.fillOpacity && outlined == o.outlined && alike(outline, o.outline) && corner == o.corner && turn == o.turn && align == o.align && wrap == o.wrap
+        && leading == o.leading && margin == o.margin;
 }
 
 double dimensionValue(const Note& note)
@@ -169,12 +278,173 @@ std::string dimensionText(const Note& note, const int decimals)
 
 std::vector<double> dashesOf(const Note& note) { return {note.size * 1.2, -note.size * 0.8}; }
 
+std::vector<std::string> linesOf(const Note& note, const NoteStyle& style)
+{
+    auto lines = typedLines(note.text);
+    if (note.kind != Note::Kind::Text || !(note.wrap > 0)) return lines;
+    const auto fits = [&](const std::string& text) { return style.width(text, note.font) * note.size <= note.wrap * (1 + 1e-9); };
+    std::vector<std::string> broken;
+    for (const auto& line : lines) {
+        // What holds together: a word with the space after it, or one Chinese, Japanese or
+        // Korean character.
+        std::vector<std::string> pieces;
+        bool together = false;
+        for (std::size_t i = 0; i < line.size();) {
+            const auto c = static_cast<unsigned char>(line[i]);
+            const auto count = std::min<std::size_t>(c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1, line.size() - i);
+            const auto alone = c >= 0xE3;
+            if (!together || alone) pieces.emplace_back();
+            pieces.back().append(line, i, count);
+            together = !alone && c != ' ';
+            i += count;
+        }
+        const auto trimmed = [](std::string text) {
+            while (!text.empty() && text.back() == ' ') text.pop_back();
+            return text;
+        };
+        std::string current;
+        for (const auto& piece : pieces) {
+            if (!current.empty() && !fits(trimmed(current + piece))) {
+                broken.push_back(trimmed(current));
+                current.clear();
+            }
+            current += piece;
+        }
+        broken.push_back(trimmed(current));
+    }
+    return broken;
+}
+
+Vec NoteFrame::at(const double x, const double y) const { return centre + along * (x * width / 2) + across(along) * (y * height / 2); }
+bool NoteFrame::contains(const Vec point) const
+{
+    const auto d = point - centre;
+    return std::abs(dot(d, along)) <= width / 2 && std::abs(dot(d, across(along))) <= height / 2;
+}
+
+bool hasFrame(const Note& note) { return note.kind == Note::Kind::Text || note.kind == Note::Kind::Rectangle || note.kind == Note::Kind::Circle; }
+
+NoteFrame frameOf(const Note& note, const NoteStyle& style)
+{
+    NoteFrame frame;
+    frame.along = {std::cos(note.turn), std::sin(note.turn)};
+    if (note.kind == Note::Kind::Circle) {
+        frame.along = {1, 0};
+        frame.centre = note.a;
+        frame.width = frame.height = 2 * length(note.b - note.a);
+    } else if (note.kind == Note::Kind::Rectangle) {
+        frame.centre = (note.a + note.b) * 0.5;
+        frame.width = std::abs(note.b.x - note.a.x);
+        frame.height = std::abs(note.b.y - note.a.y);
+    } else if (note.kind == Note::Kind::Text) {
+        const auto words = layOut(note, style);
+        const auto side = note.align == Note::Align::Left ? 0.5 : note.align == Note::Align::Right ? -0.5 : 0.0;
+        frame.centre = note.a + frame.along * (side * words.width) - across(frame.along) * (words.height / 2);
+        frame.width = words.width;
+        frame.height = words.height;
+        return around(frame, paddingOf(note));
+    }
+    return frame;
+}
+
+NoteFrame wordsOf(const Note& note, const NoteStyle& style)
+{
+    if (note.kind != Note::Kind::Arrow) return around(frameOf(note, style), paddingOf(note) * -1);
+    const auto words = layOut(note, style);
+    const auto gap = note.filled ? paddingOf(note) : Vec{note.size * 0.5, note.size * 0.5};
+    // Which way the line arrives at them.
+    const auto line = flattened(nodesOf(note));
+    auto before = line.size() - 1;
+    while (before > 0 && length(note.b - line[before]) < note.size) --before;
+    const auto way = unit(note.b - line[before]);
+    // Beside the tail, or over or under it when the arrow stands upright.
+    NoteFrame box{note.b + Vec{(way.x < 0 ? -1 : 1) * (words.width / 2 + gap.x), 0}, {1, 0}, words.width, words.height};
+    if (std::abs(way.x) < 0.35) box.centre = note.b + Vec{0, (way.y > 0 ? 1 : -1) * (words.height / 2 + gap.y)};
+    return box;
+}
+
+double cornerOf(const Note& note, const NoteFrame& frame)
+{
+    const auto most = std::min(frame.width, frame.height) / 2;
+    const auto wanted = note.corner >= 0 ? note.corner : note.kind == Note::Kind::Rectangle ? 0 : note.size * 0.75;
+    return std::min(wanted, most);
+}
+
+std::vector<Vec> roundedOutline(const NoteFrame& frame, const double radius)
+{
+    std::vector<Vec> line;
+    const auto room = std::min(frame.width, frame.height) / 2;
+    const auto r = std::min(radius, room);
+    if (!(r > 1e-9 * room)) {
+        for (const auto& [x, y] : {std::pair{-1.0, 1.0}, std::pair{1.0, 1.0}, std::pair{1.0, -1.0}, std::pair{-1.0, -1.0}, std::pair{-1.0, 1.0}}) line.push_back(frame.at(x, y));
+        return line;
+    }
+    // A curve that tightens, an arc, and the curve again. The curves take up to 60 % more of the
+    // side than the radius, less where there is no room, and nothing when it is round all over.
+    const auto smooth = std::clamp(room / r - 1, 0.0, 0.6);
+    const auto reach = (1 + smooth) * r;
+    const auto sweep = kPi / 2 * (1 - smooth);
+    const auto arc = std::sin(sweep / 2) * r * std::numbers::sqrt2;
+    const auto lean = kPi / 4 * smooth;
+    const auto c = r * std::tan((kPi / 2 - sweep) / 4) * std::cos(lean);
+    const auto d = c * std::tan(lean);
+    const auto b = (reach - arc - c - d) / 3;
+    const auto a = 2 * b;
+    // The top right corner from its own point, x back along the top and y down the side.
+    std::vector<Vec> corner;
+    const auto curve = [&](const Vec p0, const Vec p1, const Vec p2, const Vec p3) {
+        constexpr int kSteps = 8;
+        for (int i = 0; i <= kSteps; ++i) {
+            const auto t = static_cast<double>(i) / kSteps;
+            const auto u = 1 - t;
+            corner.push_back(p0 * (u * u * u) + p1 * (3 * u * u * t) + p2 * (3 * u * t * t) + p3 * (t * t * t));
+        }
+    };
+    if (smooth > 1e-6) curve({reach, 0}, {reach - a, 0}, {reach - a - b, 0}, {reach - a - b - c, d});
+    const auto steps = std::max(2, static_cast<int>(std::ceil(sweep / (kPi / 2) * 16)));
+    for (int i = smooth > 1e-6 ? 1 : 0; i <= steps - (smooth > 1e-6 ? 1 : 0); ++i) {
+        const auto t = (kPi / 2 - sweep) / 2 + sweep * i / steps;
+        corner.push_back({r - r * std::sin(t), r - r * std::cos(t)});
+    }
+    if (smooth > 1e-6) curve({d, reach - a - b - c}, {0, reach - a - b}, {0, reach - a}, {0, reach});
+    const auto up = across(frame.along);
+    for (int i = 0; i < 4; ++i) {
+        const auto x = i == 0 || i == 1 ? 1.0 : -1.0;
+        const auto y = i == 0 || i == 3 ? 1.0 : -1.0;
+        const auto tip = frame.at(x, y);
+        const auto count = corner.size();
+        for (std::size_t k = 0; k < count; ++k) {
+            // Every other corner is gone round the other way.
+            const auto& p = corner[i % 2 == 0 ? k : count - 1 - k];
+            const auto point = tip - frame.along * (x * p.x) - up * (y * p.y);
+            if (line.empty() || length(point - line.back()) > 1e-9 * room) line.push_back(point);
+        }
+    }
+    if (length(line.front() - line.back()) > 1e-9 * room) line.push_back(line.front());
+    else line.back() = line.front();
+    return line;
+}
+
+Color inkOf(const Note& note)
+{
+    const auto words = note.kind == Note::Kind::Text || note.kind == Note::Kind::Arrow;
+    if (!words || !note.filled || note.fillOpacity < 0.5 || note.color.kind == Color::Kind::Rgb || note.fill.kind != Color::Kind::Rgb) return note.color;
+    const auto part = [&](const int shift) { return std::pow(static_cast<double>(note.fill.rgb >> shift & 0xFF) / 255, 2.2); };
+    return {Color::Kind::Rgb, 0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0) > 0.4 ? 0x1D1D1Fu : 0xFFFFFFu};
+}
+
 NoteShape shapeOf(const Note& note, const NoteStyle& style)
 {
     NoteShape shape;
     switch (note.kind) {
-    case Note::Kind::Line: shape.strokes.push_back({note.a, note.b}); break;
-    case Note::Kind::Rectangle: shape.strokes.push_back({note.a, {note.b.x, note.a.y}, note.b, {note.a.x, note.b.y}, note.a}); break;
+    case Note::Kind::Line: shape.strokes.push_back(flattened(nodesOf(note))); break;
+    case Note::Kind::Rectangle: {
+        const auto frame = frameOf(note, style);
+        auto outline = roundedOutline(frame, cornerOf(note, frame));
+        if (note.filled) shape.backdrop = outline;
+        if (note.outlined) shape.strokes.push_back(std::move(outline));
+        break;
+    }
     case Note::Kind::Circle: {
         const auto out = note.b - note.a;
         std::vector<Vec> rim;
@@ -183,39 +453,64 @@ NoteShape shapeOf(const Note& note, const NoteStyle& style)
             const auto t = 2 * kPi * (i % kSteps) / kSteps;
             rim.push_back(note.a + out * std::cos(t) + across(out) * std::sin(t));
         }
-        shape.strokes.push_back(std::move(rim));
+        if (note.filled) shape.backdrop = rim;
+        if (note.outlined) shape.strokes.push_back(std::move(rim));
         break;
     }
     case Note::Kind::Arrow: {
-        const auto way = unit(note.b - note.a);
-        const auto head = std::min(note.size * kNoteArrow, length(note.b - note.a));
-        shape.strokes.push_back({note.a + way * (head * 0.8), note.b});
-        arrowHead(shape, note.a, way, head);
+        auto line = flattened(nodesOf(note));
+        double whole = 0;
+        for (std::size_t i = 1; i < line.size(); ++i) whole += length(line[i] - line[i - 1]);
+        const auto head = std::min(note.size * kNoteArrow, whole);
+        // The head lies along the line as far as it reaches, and the line starts inside it.
+        const auto along = [&](double distance) {
+            std::size_t i = 1;
+            for (; i + 1 < line.size() && length(line[i] - line[i - 1]) < distance; ++i) distance -= length(line[i] - line[i - 1]);
+            return std::pair{i, line[i - 1] + unit(line[i] - line[i - 1]) * distance};
+        };
+        arrowHead(shape, note.a, unit(along(head).second - note.a), head);
+        const auto [next, start] = along(head * 0.8);
+        line.erase(line.begin(), line.begin() + static_cast<std::ptrdiff_t>(next));
+        line.insert(line.begin(), start);
+        shape.strokes.push_back(std::move(line));
         if (note.text.empty()) break;
-        const auto lines = linesOf(note.text);
-        double widest = 0;
-        for (const auto& line : lines) widest = std::max(widest, style.width(line) * note.size);
-        const auto tall = note.size * (1 + kNoteLineStep * static_cast<double>(lines.size() - 1));
-        // Beside the tail, or over or under it when the arrow stands upright.
-        Vec baseline{note.b.x + (way.x < 0 ? -widest - note.size * 0.5 : note.size * 0.5), note.b.y + tall / 2 - note.size};
-        if (std::abs(way.x) < 0.35) baseline = {note.b.x - widest / 2, way.y > 0 ? note.b.y + note.size * 0.5 + tall - note.size : note.b.y - note.size * 1.5};
-        words(shape, note, baseline);
+        const auto words = layOut(note, style);
+        const auto padding = paddingOf(note);
+        const auto box = wordsOf(note, style);
+        write(shape, note, style, words, box);
+        if (note.filled) {
+            const auto frame = around(box, padding);
+            shape.backdrop = roundedOutline(frame, cornerOf(note, frame));
+        }
         break;
     }
-    case Note::Kind::Text: words(shape, note, note.a - Vec{0, note.size}); break;
+    case Note::Kind::Text: {
+        const auto words = layOut(note, style);
+        const auto frame = frameOf(note, style);
+        const auto padding = paddingOf(note);
+        write(shape, note, style, words, around(frame, padding * -1));
+        if (!note.filled && !note.outlined) break;
+        auto outline = roundedOutline(frame, cornerOf(note, frame));
+        if (note.filled) shape.backdrop = outline;
+        if (note.outlined) shape.border = std::move(outline);
+        break;
+    }
     case Note::Kind::Dimension: {
         const auto text = dimensionText(note, style.decimals);
-        const auto width = style.width(text) * note.size;
+        const auto width = style.width(text, note.font) * note.size;
         if (note.measure == Note::Measure::Radius || note.measure == Note::Measure::Diameter) radial(shape, note, text, width);
         else linear(shape, note, text, width);
+        for (auto& label : shape.labels) label.font = note.font;
         break;
     }
     }
+    for (const auto* line : {&shape.backdrop, &shape.border})
+        for (const auto& p : *line) shape.box.add(p);
     for (const auto& list : {&shape.strokes, &shape.fills})
         for (const auto& line : *list)
             for (const auto& p : line) shape.box.add(p);
     for (const auto& label : shape.labels) {
-        const auto width = style.width(label.text) * label.height;
+        const auto width = style.width(label.text, label.font) * label.height;
         const auto start = label.centred ? label.at - label.along * (width / 2) : label.at;
         for (const auto x : {0.0, width})
             for (const auto y : {-0.25 * label.height, label.height * 1.1}) shape.box.add(start + label.along * x + across(label.along) * y);
@@ -226,12 +521,24 @@ NoteShape shapeOf(const Note& note, const NoteStyle& style)
 double distanceTo(const NoteShape& shape, const NoteStyle& style, const Vec at)
 {
     auto least = 1e300;
+    for (const auto* line : {&shape.border, &shape.backdrop})
+        for (std::size_t i = 1; i < line->size(); ++i) least = std::min(least, segmentDistance(at, (*line)[i - 1], (*line)[i]));
+    if (shape.backdrop.size() > 2) {
+        // Convex and gone round one way: inside is the same side of every edge.
+        bool left = false;
+        bool right = false;
+        for (std::size_t i = 1; i < shape.backdrop.size(); ++i) {
+            const auto side = cross(shape.backdrop[i] - shape.backdrop[i - 1], at - shape.backdrop[i - 1]);
+            (side > 0 ? left : right) = true;
+        }
+        if (!left || !right) return 0;
+    }
     for (const auto& line : shape.strokes)
         for (std::size_t i = 1; i < line.size(); ++i) least = std::min(least, segmentDistance(at, line[i - 1], line[i]));
     for (const auto& fill : shape.fills)
         for (std::size_t i = 0; i < fill.size(); ++i) least = std::min(least, segmentDistance(at, fill[i], fill[(i + 1) % fill.size()]));
     for (const auto& label : shape.labels) {
-        const auto width = style.width(label.text) * label.height;
+        const auto width = style.width(label.text, label.font) * label.height;
         const auto d = at - label.at;
         const auto x = dot(d, label.along) + (label.centred ? width / 2 : 0);
         const auto y = dot(d, across(label.along));
@@ -247,6 +554,7 @@ Note moved(Note note, const Vec by)
     note.a = note.a + by;
     note.b = note.b + by;
     note.c = note.c + by;
+    for (auto& node : note.path) node.at = node.at + by;
     return note;
 }
 

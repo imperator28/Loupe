@@ -1,9 +1,12 @@
 #include "core/sheet/SheetNotes.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
+#include <map>
 #include <numbers>
+#include <optional>
 #include <set>
 
 // Writing an opened DXF file again. What was read is copied byte by byte, since a file holds
@@ -202,30 +205,80 @@ private:
             }
         }
         if (m.textStyles.end > 0) {
-            textStyle_ = kNotesLayer;
-            if (!has(d_.textStyles, kNotesLayer)) {
-                // Chinese, Japanese and Korean need a font that has them.
-                const auto wide = std::any_of(notes.begin(), notes.end(), [](const Note& n) {
-                    return std::any_of(n.text.begin(), n.text.end(), [](const char c) { return static_cast<unsigned char>(c) >= 0xE3; });
-                });
+            // Chinese, Japanese and Korean need a font that has them.
+            const auto wide = std::any_of(notes.begin(), notes.end(), [](const Note& n) {
+                return std::any_of(n.text.begin(), n.text.end(), [](const char c) { return static_cast<unsigned char>(c) >= 0xE3; });
+            });
+            std::string records;
+            for (const auto& note : notes) {
+                if (textStyles_.contains(note.font)) continue;
+                // One for each font, named after it.
+                std::string name(kNotesLayer);
+                if (!note.font.family.empty()) name += "_" + plainName(note.font.family);
+                if (note.font.bold) name += "_BOLD";
+                if (note.font.italic) name += "_ITALIC";
+                textStyles_[note.font] = name;
+                if (has(d_.textStyles, upper(name))) continue;
                 out_.clear();
                 put(0, "STYLE");
                 handle(m.textStyles.handle);
                 subclass("AcDbSymbolTableRecord");
                 subclass("AcDbTextStyleTableRecord");
-                put(2, kNotesLayer);
+                put(2, std::string_view(name));
                 put(70, 0);
                 put(40, 0.0);
                 put(41, 1.0);
                 put(50, 0.0);
                 put(71, 0);
                 put(42, 2.5);
-                put(3, wide ? "msyh.ttc" : "arial.ttf");
+                put(3, std::string_view(fontFile(note.font, wide)));
                 put(4, "");
-                edit(m.textStyles.end, m.textStyles.end, std::move(out_));
+                if (modern_ && (!note.font.family.empty() || note.font.bold || note.font.italic)) {
+                    put(1001, "ACAD");
+                    put(1000, std::string_view(note.font.family.empty() ? std::string(wide ? "Microsoft YaHei" : "Arial") : words(note.font.family, false)));
+                    put(1071, (note.font.italic ? 0x1000000 : 0) | (note.font.bold ? 0x2000000 : 0) | 34);
+                }
+                records += out_;
             }
+            out_.clear();
+            if (!records.empty()) edit(m.textStyles.end, m.textStyles.end, std::move(records));
         }
         out_.clear();
+    }
+
+    // A font's name as part of a style's: letters and digits only.
+    static std::string plainName(const std::string& family)
+    {
+        std::string name;
+        for (const auto c : upper(family))
+            if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) name += c;
+        if (name.empty())
+            for (const auto c : family) name += hex(static_cast<unsigned char>(c));
+        return name;
+    }
+    // The file Windows has a font in, which is what CAD looks for first.
+    static std::string fontFile(const NoteFont& font, const bool wide)
+    {
+        struct Files final {
+            std::string_view name;
+            std::array<const char*, 4> files; // plain, bold, italic, both
+        };
+        static constexpr std::array<Files, 9> kFiles{{
+            {"ARIAL", {"arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"}},
+            {"CALIBRI", {"calibri.ttf", "calibrib.ttf", "calibrii.ttf", "calibriz.ttf"}},
+            {"SEGOEUI", {"segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"}},
+            {"VERDANA", {"verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf"}},
+            {"TIMESNEWROMAN", {"times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"}},
+            {"GEORGIA", {"georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"}},
+            {"COURIERNEW", {"cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"}},
+            {"CONSOLAS", {"consola.ttf", "consolab.ttf", "consolai.ttf", "consolaz.ttf"}},
+            {"MICROSOFTYAHEI", {"msyh.ttc", "msyhbd.ttc", "msyh.ttc", "msyhbd.ttc"}},
+        }};
+        const auto name = plainName(font.family);
+        const auto which = (font.bold ? 1u : 0u) + (font.italic ? 2u : 0u);
+        for (const auto& known : kFiles)
+            if (known.name == name) return known.files[which];
+        return kFiles[wide ? 8 : 0].files[which];
     }
 
     // Like the file's own layer 0, which has the plot style and material that its version asks for.
@@ -291,6 +344,7 @@ private:
         std::uint64_t owner{};
         bool sheet{false};
         std::string layout;
+        std::optional<Color> color; // other than the note's own
         bool block{false}; // inside a dimension's own block: the colour is the dimension's
     };
 
@@ -311,9 +365,9 @@ private:
             if (d_.version >= 1015) put(370, -2);
             return;
         }
-        if (note.color.kind == Color::Kind::Rgb) {
-            put(62, nearestIndex(note.color.rgb));
-            if (d_.version >= 1018) put(420, static_cast<int>(note.color.rgb));
+        if (const auto color = place.color ? *place.color : inkOf(note); color.kind == Color::Kind::Rgb) {
+            put(62, nearestIndex(color.rgb));
+            if (d_.version >= 1018) put(420, static_cast<int>(color.rgb));
         }
         if (d_.version >= 1015) put(370, static_cast<int>(std::lround(note.weight * 100)));
     }
@@ -338,28 +392,124 @@ private:
     {
         start("TEXT", note, place, false);
         subclass("AcDbText");
-        const auto width = style_.width(label.text) * label.height;
+        const auto width = style_.width(label.text, label.font) * label.height;
         put(10, label.centred ? label.at - label.along * (width / 2) : label.at);
         put(40, label.height);
         put(1, words(label.text, false));
         if (const auto turn = std::atan2(label.along.y, label.along.x) * 180 / std::numbers::pi; std::abs(turn) > 1e-12) put(50, turn);
-        if (!textStyle_.empty()) put(7, textStyle_);
+        if (const auto style = textStyles_.find(note.font); style != textStyles_.end()) put(7, std::string_view(style->second));
         if (label.centred) {
             put(72, 1);
             put(11, label.at);
         }
         subclass("AcDbText");
     }
-    void paragraph(const Note& note, const Place& place, const Vec topLeft)
+    // A line through points, or around a shape.
+    void polyline(const Note& note, const Place& place, std::vector<Vec> points, const bool closed, const bool dashed)
+    {
+        if (closed && points.size() > 1) points.pop_back();
+        start(modern_ ? "LWPOLYLINE" : "POLYLINE", note, place, dashed);
+        subclass("AcDbPolyline");
+        if (modern_) {
+            put(90, static_cast<int>(points.size()));
+        } else {
+            put(66, 1);
+            put(10, Vec{});
+        }
+        put(70, closed ? 1 : 0);
+        for (const auto& point : points) {
+            if (modern_) {
+                put(10, point.x);
+                put(20, point.y);
+            } else {
+                start("VERTEX", note, place, false);
+                put(10, point);
+            }
+        }
+        if (!modern_) start("SEQEND", note, place, false);
+    }
+    // What is behind words or inside a shape.
+    void filled(const Note& note, Place place, std::vector<Vec> outline)
+    {
+        if (outline.size() < 4) return;
+        place.color = note.fill;
+        if (d_.version < 1014) {
+            for (std::size_t i = 2; i + 1 < outline.size(); ++i) solid(note, place, {outline[0], outline[i - 1], outline[i]});
+            return;
+        }
+        outline.pop_back();
+        start("HATCH", note, place, false);
+        if (d_.version >= 1018 && note.fillOpacity < 1) put(440, 0x02000000 | static_cast<int>(std::lround(std::clamp(note.fillOpacity, 0.0, 1.0) * 255)));
+        subclass("AcDbHatch");
+        put(10, Vec{});
+        put(210, 0.0);
+        put(220, 0.0);
+        put(230, 1.0);
+        put(2, "SOLID");
+        put(70, 1);
+        put(71, 0);
+        put(91, 1);
+        put(92, 3);
+        put(72, 0);
+        put(73, 1);
+        put(93, static_cast<int>(outline.size()));
+        for (const auto& point : outline) {
+            put(10, point.x);
+            put(20, point.y);
+        }
+        put(97, 0);
+        put(75, 0);
+        put(76, 1);
+        put(98, 0);
+    }
+    // A line with bends, as one thing that CAD can go on editing: its curves are a spline's own.
+    void path(const Note& note, const Place& place, const std::vector<PathNode>& nodes)
+    {
+        const auto curved = std::any_of(nodes.begin(), nodes.end(), [](const PathNode& node) { return node.curved(); });
+        if (!curved && nodes.size() == 2) {
+            line(note, place, nodes[0].at, nodes[1].at, note.dashed);
+            return;
+        }
+        if (!curved || !modern_) {
+            polyline(note, place, flattened(nodes), false, note.dashed);
+            return;
+        }
+        std::vector<Vec> controls{nodes.front().at};
+        for (std::size_t i = 1; i < nodes.size(); ++i) {
+            const auto& from = nodes[i - 1];
+            const auto& to = nodes[i];
+            const auto flat = from.out.x == 0 && from.out.y == 0 && to.in.x == 0 && to.in.y == 0;
+            controls.push_back(flat ? from.at + (to.at - from.at) * (1.0 / 3) : from.at + from.out);
+            controls.push_back(flat ? from.at + (to.at - from.at) * (2.0 / 3) : to.at + to.in);
+            controls.push_back(to.at);
+        }
+        start("SPLINE", note, place, note.dashed);
+        subclass("AcDbSpline");
+        put(210, 0.0);
+        put(220, 0.0);
+        put(230, 1.0);
+        put(70, 8);
+        put(71, 3);
+        put(72, static_cast<int>(controls.size()) + 4);
+        put(73, static_cast<int>(controls.size()));
+        put(74, 0);
+        put(42, 1e-7);
+        put(43, 1e-7);
+        const auto pieces = static_cast<int>(nodes.size()) - 1;
+        for (int i = 0; i <= pieces; ++i)
+            for (int k = 0; k < (i == 0 || i == pieces ? 4 : 3); ++k) put(40, static_cast<double>(i));
+        for (const auto& point : controls) put(10, point);
+    }
+    void paragraph(const Note& note, const Place& place, const Vec topLeft, const Vec along, const std::string& broken)
     {
         start("MTEXT", note, place, false);
         subclass("AcDbMText");
         put(10, topLeft);
         put(40, note.size);
         put(41, 0.0);
-        put(71, 1);
+        put(71, note.align == Note::Align::Left ? 1 : note.align == Note::Align::Centre ? 2 : 3);
         put(72, 1);
-        auto all = words(note.text, true);
+        auto all = words(broken, true);
         // At most 250 bytes in a piece, never through the middle of a character or a code.
         while (all.size() > 250) {
             std::size_t cut = 240;
@@ -369,7 +519,10 @@ private:
             all.erase(0, cut);
         }
         put(1, all);
-        if (!textStyle_.empty()) put(7, textStyle_);
+        if (const auto style = textStyles_.find(note.font); style != textStyles_.end()) put(7, std::string_view(style->second));
+        put(11, along);
+        put(73, 2);
+        put(44, note.leading);
     }
 
     void overrides(const Note& note)
@@ -518,41 +671,32 @@ private:
         place.sheet = !page.model;
         place.layout = page.layout;
         const auto shape = shapeOf(note, style_);
-        switch (note.kind) {
-        case Note::Kind::Line: line(note, place, note.a, note.b, note.dashed); break;
-        case Note::Kind::Rectangle: {
-            const auto& corners = shape.strokes.front();
-            start(modern_ ? "LWPOLYLINE" : "POLYLINE", note, place, note.dashed);
-            subclass("AcDbPolyline");
-            if (modern_) {
-                put(90, 4);
-                put(70, 1);
-            } else {
-                put(66, 1);
-                put(10, Vec{});
-                put(70, 1);
-            }
-            for (std::size_t i = 0; i < 4; ++i) {
-                if (modern_) {
-                    put(10, corners[i].x);
-                    put(20, corners[i].y);
-                } else {
-                    start("VERTEX", note, place, false);
-                    put(10, corners[i]);
-                }
-            }
-            if (!modern_) start("SEQEND", note, place, false);
-            break;
+        if (!shape.backdrop.empty()) filled(note, place, shape.backdrop);
+        if (!shape.border.empty()) {
+            auto around = place;
+            around.color = note.outline;
+            polyline(note, around, shape.border, true, note.dashed);
         }
+        // Words on a fill have its contrast; the arrow beside them keeps its own colour.
+        auto plain = place;
+        plain.color = note.color;
+        switch (note.kind) {
+        case Note::Kind::Line: path(note, place, nodesOf(note)); break;
+        case Note::Kind::Rectangle:
+            if (note.outlined) polyline(note, place, shape.strokes.front(), true, note.dashed);
+            break;
         case Note::Kind::Circle:
+            if (!note.outlined) break;
             start("CIRCLE", note, place, note.dashed);
             subclass("AcDbCircle");
             put(10, note.a);
             put(40, length(note.b - note.a));
             break;
-        case Note::Kind::Arrow:
-            if (modern_) {
-                start("LEADER", note, place, note.dashed);
+        case Note::Kind::Arrow: {
+            const auto nodes = nodesOf(note);
+            const auto curved = std::any_of(nodes.begin(), nodes.end(), [](const PathNode& node) { return node.curved(); });
+            if (modern_ && !curved) {
+                start("LEADER", note, plain, note.dashed);
                 subclass("AcDbLeader");
                 put(3, std::string_view(dimensionStyle()));
                 put(71, 1);
@@ -562,16 +706,16 @@ private:
                 put(75, 0);
                 put(40, 0.0);
                 put(41, 0.0);
-                put(76, 2);
-                put(10, note.a);
-                put(10, note.b);
+                put(76, static_cast<int>(nodes.size()));
+                for (const auto& node : nodes) put(10, node.at);
                 overrides(note);
             } else {
-                line(note, place, shape.strokes.front().front(), shape.strokes.front().back(), note.dashed);
-                solid(note, place, shape.fills.front());
+                path(note, plain, nodes);
+                solid(note, plain, shape.fills.front());
             }
             labels(note, place, shape);
             break;
+        }
         case Note::Kind::Text: labels(note, place, shape); break;
         case Note::Kind::Dimension: dimension(note, place, shape); break;
         }
@@ -579,11 +723,20 @@ private:
     void labels(const Note& note, const Place& place, const NoteShape& shape)
     {
         if (shape.labels.empty()) return;
-        if (modern_ && note.text.find('\n') != std::string::npos) {
-            // From the top of the first line, even one with nothing in it.
+        const auto lines = linesOf(note, style_);
+        if (modern_ && lines.size() > 1) {
+            std::string broken;
+            for (std::size_t i = 0; i < lines.size(); ++i) broken += (i > 0 ? "\n" : "") + lines[i];
+            // From the top of the first line, even one with nothing in it, at the side they are
+            // aligned to.
             std::size_t blank = 0;
-            while (blank < note.text.size() && note.text[blank] == '\n') ++blank;
-            paragraph(note, place, shape.labels.front().at + Vec{0, note.size * (1 + kNoteLineStep * static_cast<double>(blank))});
+            while (blank < lines.size() && lines[blank].empty()) ++blank;
+            const auto& first = shape.labels.front();
+            const Vec up{-first.along.y, first.along.x};
+            const auto side = note.align == Note::Align::Left ? 0.0 : note.align == Note::Align::Centre ? 0.5 : 1.0;
+            const auto top = first.at + first.along * (side * style_.width(first.text, first.font) * first.height)
+                + up * (note.size * (1 + kNoteLineStep * note.leading * static_cast<double>(blank)));
+            paragraph(note, place, top, first.along, broken);
             return;
         }
         for (const auto& label : shape.labels) text(note, place, label);
@@ -598,7 +751,7 @@ private:
     std::set<std::string> used_;
     int blockNumber_{0};
     bool dashes_{false};
-    std::string textStyle_;
+    std::map<NoteFont, std::string> textStyles_;
     std::string out_;
     std::string blocks_;
     std::string records_;

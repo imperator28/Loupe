@@ -30,6 +30,12 @@ Item {
     onInUseChanged: if (inUse) view.forceActiveFocus()
     Component.onCompleted: if (inUse) view.forceActiveFocus()
 
+    readonly property bool styling: inUse && editing && edit.look.hasWords === true
+    Shortcut { sequences: [StandardKey.Bold]; enabled: root.styling; onActivated: root.edit.set("bold", !root.edit.look.bold) }
+    Shortcut { sequences: [StandardKey.Italic]; enabled: root.styling; onActivated: root.edit.set("italic", !root.edit.look.italic) }
+    Shortcut { sequences: ["Ctrl+Shift+.", "Ctrl+>", "Ctrl+Shift+>"]; enabled: root.styling; onActivated: root.edit.stepSize(1) }
+    Shortcut { sequences: ["Ctrl+Shift+,", "Ctrl+<", "Ctrl+Shift+<"]; enabled: root.styling; onActivated: root.edit.stepSize(-1) }
+
     // Wherever the focus is, but for text being typed.
     Shortcut { sequence: "F"; enabled: root.inUse && !root.typing; onActivated: view.fit() }
     Shortcut { sequence: "PgUp"; enabled: root.inUse && !root.typing; onActivated: root.stepPage(-1) }
@@ -523,56 +529,86 @@ Item {
                     at: view.markPosition
                 }
 
-                // Text as it is typed: where and as large as it will be.
-                Rectangle {
+                SheetHandles {
+                    anchors.fill: parent
+                    theme: root.theme
+                    view: view
+                    readout: root.editing ? root.edit.readout : ""
+                    pointer: pointerOverView.point.position
+                }
+
+                // Text as it is typed: where, as large and as it will be.
+                Item {
                     id: typingBox
                     readonly property var note: root.edit && root.typing ? root.edit.typing : null
                     readonly property point at: note && view.revision >= 0 ? view.toScreen(note.x, note.y) : Qt.point(0, 0)
-                    visible: note !== null
-                    x: words.x - 5
-                    y: words.y - 3
-                    width: words.width + 10
-                    height: words.height + 6
-                    radius: root.theme.radius1
-                    color: root.theme.viewport
-                    border.color: root.theme.accent
-                }
-                TextEdit {
-                    id: words
-                    objectName: "sheetWords"
-                    visible: typingBox.visible
-                    readonly property real capHeight: typingBox.note ? typingBox.note.height * view.pixelsPerUnit : 0
                     // Readable while it is typed, however small it is on the page.
-                    font.pixelSize: Math.max(12, Math.min(400, typingBox.note ? Math.round(typingBox.note.em * view.pixelsPerUnit) : 12))
-                    x: Math.round(typingBox.note && typingBox.note.left ? typingBox.at.x - width : typingBox.at.x)
-                    y: Math.round(typingBox.at.y + capHeight - baselineOffset)
-                    width: Math.max(placeholder.visible ? placeholder.implicitWidth : 8, contentWidth) + 2
-                    color: typingBox.note && typingBox.note.color !== "ink" ? typingBox.note.color : root.theme.foreground
-                    selectionColor: root.theme.selection
-                    selectedTextColor: root.theme.foreground
-                    selectByMouse: true
-                    textFormat: TextEdit.PlainText
-                    Accessible.name: qsTr("Text")
-                    onVisibleChanged: {
-                        if (!visible) return
-                        text = typingBox.note.text
-                        forceActiveFocus()
-                        selectAll()
+                    readonly property real letters: note ? Math.max(12, Math.min(400, Math.round(note.em * view.pixelsPerUnit))) : 12
+                    readonly property real zoom: note ? letters / note.em : 1
+                    readonly property bool filled: note !== null && note.fill.length > 0
+                    readonly property color ink: !note || note.color === "ink" ? root.theme.foreground : note.color
+                    visible: note !== null
+                    x: at.x
+                    y: at.y
+                    rotation: note ? -note.turn : 0
+                    Rectangle {
+                        readonly property real padX: typingBox.filled && typingBox.note ? Math.max(5, typingBox.note.padX * typingBox.zoom) : 5
+                        readonly property real padY: typingBox.filled && typingBox.note ? Math.max(3, typingBox.note.padY * typingBox.zoom - words.above) : 3
+                        x: words.x - padX
+                        y: words.y - padY
+                        width: words.width + 2 * padX
+                        height: words.height + 2 * padY
+                        radius: typingBox.filled && typingBox.note ? Math.min(height / 2, typingBox.note.corner * typingBox.zoom) : root.theme.radius1
+                        color: typingBox.filled && typingBox.note ? typingBox.note.fill : root.theme.viewport
+                        border.color: root.theme.accent
                     }
-                    onTextChanged: if (visible) root.edit.typed(text)
-                    Keys.onPressed: function(event) {
-                        if (event.key === Qt.Key_Escape) root.edit.cancelTyping()
-                        else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) root.edit.finishTyping(text)
-                        else return
-                        event.accepted = true
-                        view.forceActiveFocus()
-                    }
-                    Label {
-                        id: placeholder
-                        visible: words.text.length === 0 && words.preeditText.length === 0
-                        text: typingBox.note && typingBox.note.optional ? qsTr("Text, or Enter for none") : qsTr("Text")
-                        font.pixelSize: words.font.pixelSize
-                        color: root.theme.muted
+                    TextEdit {
+                        id: words
+                        objectName: "sheetWords"
+                        readonly property real capHeight: typingBox.note ? typingBox.note.height * typingBox.zoom : 0
+                        // What a line has over its capitals.
+                        readonly property real above: Math.max(0, baselineOffset - capHeight)
+                        readonly property int side: typingBox.note ? typingBox.note.side : -1
+                        readonly property real room: typingBox.note && typingBox.note.wrap > 0 ? typingBox.note.wrap * typingBox.zoom : 0
+                        font.pixelSize: typingBox.letters
+                        font.family: typingBox.note && typingBox.note.font.length > 0 ? typingBox.note.font : Application.font.family
+                        font.bold: typingBox.note !== null && typingBox.note.bold
+                        font.italic: typingBox.note !== null && typingBox.note.italic
+                        horizontalAlignment: side < 0 ? TextEdit.AlignLeft : side > 0 ? TextEdit.AlignRight : TextEdit.AlignHCenter
+                        wrapMode: room > 0 ? TextEdit.Wrap : TextEdit.NoWrap
+                        x: Math.round(side < 0 ? 0 : side > 0 ? -width : -width / 2)
+                        y: Math.round(capHeight - baselineOffset)
+                        width: room > 0 ? room + 1 : Math.max(placeholder.visible ? placeholder.implicitWidth : 8, contentWidth) + 2
+                        color: typingBox.ink
+                        selectionColor: root.theme.selection
+                        selectedTextColor: root.theme.foreground
+                        selectByMouse: true
+                        textFormat: TextEdit.PlainText
+                        Accessible.name: qsTr("Text")
+                        onVisibleChanged: {
+                            if (!visible) return
+                            text = typingBox.note.text
+                            forceActiveFocus()
+                            selectAll()
+                        }
+                        onTextChanged: if (visible && typingBox.note && typingBox.note.text !== text) root.edit.typed(text)
+                        Keys.onPressed: function(event) {
+                            if (event.key === Qt.Key_Escape) root.edit.cancelTyping()
+                            else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) root.edit.finishTyping(text)
+                            else return
+                            event.accepted = true
+                            view.forceActiveFocus()
+                        }
+                        Label {
+                            id: placeholder
+                            visible: words.text.length === 0 && words.preeditText.length === 0
+                            x: words.side < 0 ? 0 : (words.width - implicitWidth) / (words.side > 0 ? 1 : 2)
+                            text: typingBox.note && typingBox.note.optional ? qsTr("Text, or Enter for none") : qsTr("Text")
+                            font.pixelSize: words.font.pixelSize
+                            font.family: words.font.family
+                            color: typingBox.filled ? typingBox.ink : root.theme.muted
+                            opacity: typingBox.filled ? 0.6 : 1
+                        }
                     }
                 }
             }
@@ -581,9 +617,9 @@ Item {
             // What to do next, while something is being drawn.
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
-                anchors.top: parent.top
-                anchors.topMargin: 10
-                width: hintLabel.implicitWidth + 2 * root.theme.spacing3
+                anchors.bottom: dock.top
+                anchors.bottomMargin: root.theme.spacing2
+                width: Math.min(parent.width - 2 * root.theme.spacing3, hintLabel.implicitWidth + 2 * root.theme.spacing3)
                 height: hintLabel.implicitHeight + 2 * root.theme.spacing1
                 visible: root.editing && hintLabel.text.length > 0
                 z: 2
@@ -594,12 +630,28 @@ Item {
                     id: hintLabel
                     objectName: "sheetHint"
                     anchors.centerIn: parent
+                    width: Math.min(implicitWidth, parent.width - 2 * root.theme.spacing3)
+                    elide: Text.ElideRight
                     text: root.editing ? root.edit.hint : ""
                     color: root.theme.foreground
                 }
             }
 
+            SheetStyleBar {
+                objectName: "sheetStyle"
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.top
+                anchors.topMargin: 10
+                z: 3
+                theme: root.theme
+                edit: root.edit
+                available: parent.width
+                visible: root.editing && wanted
+                onFinished: if (root.typing) words.forceActiveFocus(); else view.forceActiveFocus()
+            }
+
             Rectangle {
+                id: dock
                 objectName: "sheetDock"
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
@@ -618,84 +670,6 @@ Item {
                     id: dockColumn
                     anchors.centerIn: parent
                     spacing: 5
-
-                    // How what is added looks.
-                    RowLayout {
-                        objectName: "sheetStyle"
-                        Layout.alignment: Qt.AlignHCenter
-                        visible: root.editing && (root.edit.tool !== "select" || root.edit.selectedCount > 0)
-                        spacing: root.theme.spacing1
-                        Repeater {
-                            model: root.edit ? root.edit.colors : []
-                            delegate: StyleButton {
-                                required property string modelData
-                                required property int index
-                                objectName: "sheetColor"
-                                readonly property string colorName: [qsTr("Ink"), qsTr("Red"), qsTr("Orange"), qsTr("Green"), qsTr("Blue"), qsTr("Purple"), qsTr("Gray")][index]
-                                implicitWidth: 26
-                                lit: root.edit.color === modelData
-                                hint: colorName
-                                onClicked: root.edit.color = modelData
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: 14
-                                    height: 14
-                                    radius: 7
-                                    color: modelData === "ink" ? root.theme.foreground : modelData
-                                }
-                            }
-                        }
-                        StyleGap {}
-                        Repeater {
-                            model: [{ weight: 0.18, name: qsTr("Thin line, 0.18 mm") }, { weight: 0.35, name: qsTr("Medium line, 0.35 mm") }, { weight: 0.7, name: qsTr("Thick line, 0.7 mm") }]
-                            delegate: StyleButton {
-                                required property var modelData
-                                required property int index
-                                objectName: "sheetWeight"
-                                lit: Math.abs(root.edit.weight - modelData.weight) < 0.01
-                                hint: modelData.name
-                                onClicked: root.edit.weight = modelData.weight
-                                Rectangle { anchors.centerIn: parent; width: 18; height: [1, 2, 4][index]; radius: height / 2; color: root.theme.foreground }
-                            }
-                        }
-                        StyleGap {}
-                        Repeater {
-                            model: [false, true]
-                            delegate: StyleButton {
-                                required property bool modelData
-                                objectName: "sheetDashed"
-                                lit: root.edit.dashed === modelData
-                                hint: modelData ? qsTr("Dashed line") : qsTr("Solid line")
-                                onClicked: root.edit.dashed = modelData
-                                Row {
-                                    anchors.centerIn: parent
-                                    spacing: modelData ? 3 : 0
-                                    Repeater {
-                                        model: modelData ? 3 : 1
-                                        Rectangle { width: modelData ? 5 : 20; height: 2; radius: 1; color: root.theme.foreground }
-                                    }
-                                }
-                            }
-                        }
-                        StyleGap {}
-                        Repeater {
-                            model: [{ key: "s", px: 11, name: qsTr("Small text") }, { key: "m", px: 14, name: qsTr("Medium text, like the drawing's own") }, { key: "l", px: 18, name: qsTr("Large text") }]
-                            delegate: StyleButton {
-                                required property var modelData
-                                objectName: "sheetSize"
-                                lit: root.edit.size === modelData.key
-                                hint: modelData.name
-                                onClicked: root.edit.size = modelData.key
-                                Label { anchors.centerIn: parent; text: "A"; font.pixelSize: modelData.px; font.weight: Font.Medium; color: root.theme.foreground }
-                            }
-                        }
-                    }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: 1
-                        visible: root.editing && (root.edit.tool !== "select" || root.edit.selectedCount > 0)
-                        color: root.theme.viewportToolbarHairline
-                    }
 
                     RowLayout {
                         Layout.alignment: Qt.AlignHCenter
@@ -993,7 +967,7 @@ Item {
         checked: lit
         focusPolicy: Qt.TabFocus
         checkedFill: root.theme.viewportToolbarActive
-        implicitWidth: bare ? 32 : Math.max(52, toolName.implicitWidth + 12)
+        implicitWidth: bare ? (viewport.width < 440 ? 28 : 32) : Math.max(52, toolName.implicitWidth + 12)
         implicitHeight: 42
         padding: 4
         Accessible.name: text
@@ -1023,21 +997,6 @@ Item {
     }
 
     // One choice of how added things look.
-    component StyleButton: ThemedToolButton {
-        property bool lit: false
-        property string hint: ""
-        theme: root.theme
-        checked: lit
-        // The text being typed keeps the keyboard.
-        focusPolicy: Qt.TabFocus
-        checkedFill: root.theme.viewportToolbarActive
-        implicitWidth: 30
-        implicitHeight: 26
-        padding: 0
-        Accessible.name: hint
-        contentItem: null
-        ThemedToolTip { theme: root.theme; text: parent.hint; visible: parent.hovered && parent.hint.length > 0 }
-    }
     component StyleGap: Rectangle {
         Layout.leftMargin: 4
         Layout.rightMargin: 4

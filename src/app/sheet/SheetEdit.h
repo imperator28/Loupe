@@ -3,11 +3,14 @@
 #include "core/sheet/SheetNotes.h"
 #include "core/sheet/SheetScene.h"
 
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <QObject>
 #include <QPointF>
 #include <QVariantMap>
 
+#include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -24,12 +27,14 @@ class SheetEdit final : public QObject {
     Q_PROPERTY(QString tool READ tool WRITE setTool NOTIFY toolChanged)
     // What to do next, one sentence.
     Q_PROPERTY(QString hint READ hint NOTIFY stepChanged)
-    // How new things look, and what is selected: setting one changes the selection too.
-    Q_PROPERTY(QString color READ color WRITE setColor NOTIFY styleChanged) // "ink" or "#rrggbb"
+    // How the selection looks, or what the tool in hand adds next: {color, fill, fillOpacity,
+    // stroke, weight, dashed, size, font, bold, italic, align, corner, cornerMost, turn,
+    // leading, margin, curved}, and as has<What> which of them there are to set. Empty when there
+    // is nothing to set.
+    Q_PROPERTY(QVariantMap look READ look NOTIFY lookChanged)
     Q_PROPERTY(QStringList colors READ colors CONSTANT)
-    Q_PROPERTY(double weight READ weight WRITE setWeight NOTIFY styleChanged) // mm
-    Q_PROPERTY(bool dashed READ dashed WRITE setDashed NOTIFY styleChanged)
-    Q_PROPERTY(QString size READ size WRITE setSize NOTIFY styleChanged) // "s", "m", "l"
+    Q_PROPERTY(QStringList fills READ fills CONSTANT)
+    Q_PROPERTY(QStringList fonts READ fonts CONSTANT)
     Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY changed)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY changed)
@@ -38,6 +43,8 @@ class SheetEdit final : public QObject {
     Q_PROPERTY(bool showOriginal READ showOriginal WRITE setShowOriginal NOTIFY changed)
     // Text being typed: {x, y, height, text, color, centred}, in the drawing; empty for none.
     Q_PROPERTY(QVariantMap typing READ typing NOTIFY typingChanged)
+    // While something is made larger, turned or rounded: what it is now, in words.
+    Q_PROPERTY(QString readout READ readout NOTIFY drawingChanged)
     // What the pointer snaps to: {kind, point}, or empty.
     Q_PROPERTY(QVariantMap hover READ hover NOTIFY hoverChanged)
 
@@ -58,17 +65,21 @@ public:
     [[nodiscard]] QString tool() const { return tool_; }
     void setTool(const QString& tool);
     [[nodiscard]] QString hint() const;
-    [[nodiscard]] QString color() const;
-    void setColor(const QString& color);
+    [[nodiscard]] QVariantMap look() const;
     [[nodiscard]] QStringList colors() const;
-    [[nodiscard]] double weight() const { return like_.weight; }
-    void setWeight(double weight);
-    [[nodiscard]] bool dashed() const { return like_.dashed; }
-    void setDashed(bool dashed);
-    [[nodiscard]] QString size() const { return size_; }
-    void setSize(const QString& size);
+    [[nodiscard]] QStringList fills() const;
+    [[nodiscard]] QStringList fonts() const;
+    // Of the selection, or what is being typed, and of what is added after it. Keys as in `look`.
+    Q_INVOKABLE void set(const QString& key, const QVariant& value);
+    // To the next larger or smaller usual height of text.
+    Q_INVOKABLE void stepSize(int by);
+    // In front of, or behind, everything else that was added.
+    Q_INVOKABLE void reorder(bool front);
+    // As it would be had nothing been set.
+    Q_INVOKABLE void resetLook();
+    [[nodiscard]] QString readout() const { return readout_; }
     [[nodiscard]] int selectedCount() const { return static_cast<int>(selectedNotes_.size() + selectedEntities_.size()); }
-    [[nodiscard]] bool canUndo() const { return !undo_.empty(); }
+    [[nodiscard]] bool canUndo() const { return !undo_.empty() || !nodes_.empty(); }
     [[nodiscard]] bool canRedo() const { return !redo_.empty(); }
     [[nodiscard]] bool edited() const { return !now_.notes.empty() || !now_.removed.empty(); }
     [[nodiscard]] bool showOriginal() const noexcept { return showOriginal_; }
@@ -95,11 +106,29 @@ public:
         double tolerance{};
         bool shift{false};
         bool twice{false}; // the second press of a double click
+        bool alt{false};
+        double pixel{}; // one of the screen's, in the drawing
     };
     void press(const Pointer& pointer);
     void move(const Pointer& pointer, bool pressed);
     void release(const Pointer& pointer);
     void leave();
+    // Ends a line that is being built click by click. False when there is none.
+    bool finishLine();
+
+    // --- handles --------------------------------------------------------------------------
+    // What can be dragged on the one thing that is selected.
+    enum class Grip : std::uint8_t { None, Corner, Side, Turn, Radius, Node, In, Out, Between, Place };
+    struct GripPoint final {
+        Grip grip{Grip::None};
+        int index{};
+        Vec at;
+    };
+    [[nodiscard]] std::vector<GripPoint> grips(double pixel) const;
+    [[nodiscard]] int activeNode() const noexcept { return activeNode_; }
+    // The note they belong to, as it is now.
+    [[nodiscard]] std::optional<Note> gripped() const;
+    [[nodiscard]] Qt::CursorShape cursor() const;
 
     // --- to draw --------------------------------------------------------------------------
     // This page's notes as they are now, the one being drawn or moved included.
@@ -122,7 +151,7 @@ public:
 signals:
     void toolChanged();
     void stepChanged();
-    void styleChanged();
+    void lookChanged();
     void selectionChanged();
     void changed();        // what is removed or added
     void removedChanged(); // what of the file is shown
@@ -139,13 +168,23 @@ private:
         Vec at;
         loupe::sheet::SnapKind kind{loupe::sheet::SnapKind::None};
     };
-    [[nodiscard]] Spot snapped(const Pointer& pointer) const;
+    [[nodiscard]] Spot snapped(const Pointer& pointer, std::uint32_t except = 0) const;
     [[nodiscard]] Vec constrained(Vec from, const Spot& to, bool shift, bool square) const;
     [[nodiscard]] std::optional<std::uint32_t> noteAt(Vec at, double tolerance) const;
     [[nodiscard]] const Note* note(std::uint32_t id) const;
     void commit(State next);
     void show();
-    void applyStyle(const std::function<void(Note&)>& change);
+    void apply(const QString& key, const std::function<void(Note&)>& change);
+    [[nodiscard]] Note& like(Note::Kind kind) { return likes_[static_cast<std::size_t>(kind)]; }
+    [[nodiscard]] const Note& like(Note::Kind kind) const { return likes_[static_cast<std::size_t>(kind)]; }
+    [[nodiscard]] static Note usual(Note::Kind kind);
+    void sizeLikes();
+    [[nodiscard]] std::vector<const Note*> subjects() const;
+    [[nodiscard]] GripPoint gripAt(const Pointer& pointer) const;
+    void reshape(const Pointer& pointer);
+    void addNode(const Pointer& pointer);
+    void showLine(const Pointer& pointer);
+    void finished(Note note);
     void begin(const Pointer& pointer, const Spot& spot);
     void extend(const Pointer& pointer, const Spot& spot);
     bool advance(const Pointer& pointer, const Spot& spot); // true when the note is done
@@ -159,15 +198,18 @@ private:
     bool active_{false};
     bool showOriginal_{false};
     QString tool_{QStringLiteral("select")};
-    Note like_; // colour, weight, dashes and size of what is added next
-    QString size_{QStringLiteral("m")};
-    double baseSize_{2.5}; // what "m" is on this page
+    std::array<Note, 6> likes_; // how the next of each kind looks
+    double baseSize_{2.5};      // height of the drawing's own words on this page
+    double sizeFactor_{1};      // times that, for what is added
+    bool curved_{false};        // lines bend smoothly through their points
     State now_;
     std::vector<State> undo_;
     std::vector<State> redo_;
     std::uint32_t nextId_{1};
 
     std::optional<Note> draft_;
+    std::vector<loupe::sheet::PathNode> nodes_; // of a line being built, those set so far
+    bool pulling_{false};  // the last of them is being pulled into a curve
     int step_{0};          // of the note being drawn: 1 once it has its first point
     bool pressed_{false};
     bool dragged_{false};
@@ -179,6 +221,17 @@ private:
     std::vector<std::uint32_t> selectedEntities_;
     std::optional<std::uint32_t> hoveredNote_;
     std::optional<std::uint32_t> hoveredEntity_;
+    GripPoint hoveredGrip_;
+    GripPoint grip_;              // being dragged
+    std::optional<Note> reshaped_; // what it makes of the note
+    Note gripFrom_;
+    std::vector<int> met_;        // the handles of its kind in the same place
+    Vec gripOffset_;              // from the pointer to where the handle was
+    int activeNode_{-1};          // whose handles are shown
+    QString readout_;
+    QString lastKey_;             // what was set last, and when: a slider is one step to undo
+    QElapsedTimer lastSet_;
+    bool over_{false};            // the pointer is over something selected
     Vec dragBy_;
     bool moving_{false};
     std::optional<loupe::sheet::Box> band_;

@@ -30,6 +30,8 @@ class SheetView : public QQuickItem {
     Q_PROPERTY(double pixelsPerUnit READ pixelsPerUnit NOTIFY markPositionChanged)
     // Changes when the view moves, for what is placed with toScreen().
     Q_PROPERTY(int revision READ revision NOTIFY markPositionChanged)
+    // The selection's handles on screen: {kind, index, x, y, turn, lit}.
+    Q_PROPERTY(QVariantList grips READ grips NOTIFY gripsChanged)
     // Drawn at least once since the page was shown.
     Q_PROPERTY(bool drawn READ drawn NOTIFY drawnChanged)
 
@@ -48,6 +50,7 @@ public:
     [[nodiscard]] int revision() const noexcept { return revision_; }
     [[nodiscard]] double zoom() const;
     [[nodiscard]] double pixelsPerUnit() const noexcept { return scale_; }
+    [[nodiscard]] QVariantList grips() const;
     [[nodiscard]] bool drawn() const noexcept { return drawn_; }
 
     Q_INVOKABLE void fit();
@@ -62,6 +65,7 @@ signals:
     void colorsChanged();
     void markPositionChanged();
     void drawnChanged();
+    void gripsChanged();
     void pageStepRequested(int by);
 
 protected:
@@ -94,6 +98,7 @@ private:
     [[nodiscard]] std::uint32_t colorOf(const loupe::sheet::Color& color) const;
     [[nodiscard]] Mesh markMesh() const;
     void notesMoved();
+    void showCursor();
     [[nodiscard]] bool editing() const;
     [[nodiscard]] SheetEdit::Pointer pointerAt(QPointF point, Qt::KeyboardModifiers modifiers) const;
 

@@ -8,6 +8,7 @@
 #include <QStringDecoder>
 
 #include <algorithm>
+#include <map>
 #include <cmath>
 #include <numbers>
 #include <optional>
@@ -462,30 +463,44 @@ QString plainText(const Document& document, const Text& text)
 }
 
 namespace {
-QFont noteFont()
-{
+struct Face final {
     QFont font;
-    font.setPixelSize(kPiecePixels);
-    font.setHintingPreference(QFont::PreferNoHinting);
-    return font;
+    double capitals{};
+};
+const Face& faceOf(const loupe::sheet::NoteFont& wanted)
+{
+    // Measured for every word that is drawn or pointed at, on more than one thread.
+    thread_local std::map<loupe::sheet::NoteFont, Face> faces;
+    const auto [it, isNew] = faces.try_emplace(wanted);
+    if (isNew) {
+        auto& font = it->second.font;
+        if (!wanted.family.empty()) font.setFamily(QString::fromStdString(wanted.family));
+        font.setPixelSize(kPiecePixels);
+        font.setHintingPreference(QFont::PreferNoHinting);
+        font.setBold(wanted.bold);
+        font.setItalic(wanted.italic);
+        it->second.capitals = capitalHeight(font);
+    }
+    return it->second;
 }
 } // namespace
 
-double noteEm() { return kPiecePixels / capitalHeight(noteFont()); }
+double noteEm(const loupe::sheet::NoteFont& font) { return kPiecePixels / faceOf(font).capitals; }
 
-double noteWidth(const std::string& text)
+double noteWidth(const std::string& text, const loupe::sheet::NoteFont& font)
 {
-    const auto font = noteFont();
-    return QFontMetricsF(font).horizontalAdvance(QString::fromStdString(text)) / capitalHeight(font);
+    const auto& face = faceOf(font);
+    return QFontMetricsF(face.font).horizontalAdvance(QString::fromStdString(text)) / face.capitals;
 }
 
 TextPiece notePiece(const loupe::sheet::NoteLabel& label)
 {
+    const auto& face = faceOf(label.font);
     TextPiece piece;
     piece.text = QString::fromStdString(label.text);
-    piece.font = noteFont();
-    const auto size = label.height / capitalHeight(piece.font);
-    piece.placed.origin = label.centred ? label.at - label.along * (noteWidth(label.text) * label.height / 2) : label.at;
+    piece.font = face.font;
+    const auto size = label.height / face.capitals;
+    piece.placed.origin = label.centred ? label.at - label.along * (noteWidth(label.text, label.font) * label.height / 2) : label.at;
     piece.placed.u = label.along * size;
     piece.placed.v = Vec{label.along.y, -label.along.x} * size;
     return piece;
