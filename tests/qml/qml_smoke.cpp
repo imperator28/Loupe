@@ -3688,8 +3688,11 @@ void QmlSmokeTest::whatIsAddedToADrawingHasItsLookInAStripOfItsOwn()
     QVERIFY(!shown("styleFont") && shown("styleStroke"));
     // Its size, and another typed for it.
     QTRY_VERIFY_WITH_TIMEOUT(shown("sheetMeasures") && shown("style-width") && shown("style-height") && !shown("style-length"), 2000);
+    // Laid out, which takes a frame.
+    const auto across = [&](const char* name) { return item(name)->mapToScene({0, 0}).x(); };
+    QTRY_VERIFY_WITH_TIMEOUT(across("style-height") > across("style-width") && across("styleFill") > across("style-height"), 2000);
     QVERIFY(press(QStringLiteral("style-width")));
-    QVERIFY(item("style-width")->hasActiveFocus());
+    QTRY_VERIFY_WITH_TIMEOUT(item("style-width")->hasActiveFocus(), 2000);
     for (const auto key : {Qt::Key_9, Qt::Key_0}) QTest::keyClick(&window, key);
     QTest::keyClick(&window, Qt::Key_Tab);
     QVERIFY(std::abs(edit.look().value(QStringLiteral("width")).toDouble() - 90) < 1e-9);
