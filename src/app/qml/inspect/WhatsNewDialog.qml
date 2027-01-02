@@ -100,8 +100,8 @@ Dialog {
 
                     Label {
                         Layout.fillWidth: true
-                        Layout.leftMargin: root.theme ? root.theme.spacing4 : 16
-                        Layout.rightMargin: root.theme ? root.theme.spacing4 : 16
+                        Layout.leftMargin: releaseList.inset
+                        Layout.rightMargin: releaseList.inset
                         text: qsTr("What's New")
                         color: root.theme ? root.theme.foreground : "transparent"
                         font.pixelSize: root.theme ? root.theme.fontTitle : 15
@@ -112,6 +112,7 @@ Dialog {
 
                     ListView {
                         id: releaseList
+                        readonly property int inset: root.theme ? root.theme.spacing2 + root.theme.spacing3 : 20
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
@@ -128,9 +129,13 @@ Dialog {
                             readonly property bool selected: index === root.currentIndex
                             objectName: "whatsNewRelease-" + modelData.version
                             width: releaseList.width
-                            height: 46
-                            leftPadding: (root.theme ? root.theme.spacing4 : 16) + 2
-                            rightPadding: root.theme ? root.theme.spacing3 : 12
+                            // Room above and below the two lines whatever the font, and the same
+                            // space in the highlight on both sides.
+                            height: Math.max(46, Math.ceil(implicitContentHeight) + 16)
+                            leftPadding: releaseList.inset
+                            rightPadding: releaseList.inset
+                            topPadding: 0
+                            bottomPadding: 0
                             onClicked: root.currentIndex = index
                             Accessible.name: qsTr("Loupe %1, %2").arg(modelData.version).arg(root.releaseNote(modelData))
 
@@ -159,7 +164,9 @@ Dialog {
                             contentItem: RowLayout {
                                 spacing: root.theme ? root.theme.spacing2 : 8
                                 ColumnLayout {
+                                    objectName: "whatsNewReleaseWords"
                                     Layout.fillWidth: true
+                                    Layout.alignment: Qt.AlignVCenter
                                     spacing: 1
                                     Label {
                                         Layout.fillWidth: true

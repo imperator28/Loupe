@@ -1547,6 +1547,21 @@ void QmlSmokeTest::whatsNewListsTheReleaseAndIsMarkedSeenWhenClosed()
         window->grabWindow().save(path);
     }
 
+    // Both lines and the dot are in the middle of their row, with as much room in the
+    // highlight (8 px in from the row) on the right of the dot as on the left of the words.
+    QQuickItem* row = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((row = findItemByObjectName(window->contentItem(), QStringLiteral("whatsNewRelease-0.1.6"))) != nullptr, 3000);
+    window->grabWindow();
+    auto* words = findItemByObjectName(row, QStringLiteral("whatsNewReleaseWords"));
+    auto* dot = findItemByObjectName(row, QStringLiteral("whatsNewUnseenDot"));
+    QVERIFY(words != nullptr && dot != nullptr);
+    const auto wordsIn = words->mapRectToItem(row, {0, 0, words->width(), words->height()});
+    const auto dotIn = dot->mapRectToItem(row, {0, 0, dot->width(), dot->height()});
+    QVERIFY(std::abs(wordsIn.center().y() - row->height() / 2) <= 1);
+    QVERIFY(std::abs(dotIn.center().y() - row->height() / 2) <= 1);
+    QVERIFY(wordsIn.top() >= 6 && row->height() - wordsIn.bottom() >= 6);
+    QVERIFY(std::abs(wordsIn.left() - (row->width() - dotIn.right())) <= 0.5);
+
     // Older steps to 0.1.5; its row is selectable directly too.
     auto* older = findItemByObjectName(window->contentItem(), QStringLiteral("whatsNewOlder"));
     QVERIFY(older != nullptr);

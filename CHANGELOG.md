@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **What's New**: the release names and the dot for a new one sit in the middle of their row,
+  with the same space on both sides.
+
 ## v0.1.7-beta.1
 
 A testing build of DXF and DWG drawings, and of renaming, restructuring and setting the datum
